@@ -14,6 +14,7 @@
 //!
 //! The channel names are the IPC channel names of Kando's Electron preload scripts.
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 /// A parsed renderer message.
@@ -38,18 +39,17 @@ impl Request {
 }
 
 pub fn parse(json: &str, files: Vec<String>) -> Option<Request> {
-    let value: Value = serde_json::from_str(json).ok()?;
+    let mut value: Value = serde_json::from_str(json).ok()?;
     let kind = value.get("k")?.as_str()?;
     let channel = value.get("ch")?.as_str()?.to_string();
-    let args = value
-        .get("args")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
     let id = match kind {
         "invoke" => Some(value.get("id")?.as_u64()?),
         "send" => None,
         _ => return None,
+    };
+    let args = match value.get_mut("args").map(Value::take) {
+        Some(Value::Array(args)) => args,
+        _ => Vec::new(),
     };
     Some(Request {
         id,
@@ -66,8 +66,14 @@ pub fn reply(id: u64, result: Result<Value, String>) -> String {
     }
 }
 
-pub fn event(channel: &str, args: Vec<Value>) -> String {
-    json!({ "k": "event", "ch": channel, "args": args }).to_string()
+pub fn event(channel: &str, args: impl Serialize) -> serde_json::Result<String> {
+    #[derive(Serialize)]
+    struct Event<'a, Args> {
+        args: Args,
+        ch: &'a str,
+        k: &'static str,
+    }
+    serde_json::to_string(&Event { args, ch: channel, k: "event" })
 }
 
 #[cfg(test)]
@@ -98,8 +104,23 @@ mod tests {
             r#"{"error":"x","id":2,"k":"reply","ok":false}"#
         );
         assert_eq!(
-            event("e", vec![json!(true)]),
+            event("e", vec![json!(true)]).unwrap(),
             r#"{"args":[true],"ch":"e","k":"event"}"#
         );
+    }
+
+    #[test]
+    fn typed_menu_event_includes_the_opening_id() {
+        let root = crate::config::menu_from_value(&json!({
+            "root": {"type": "root", "name": "Menu", "children": [
+                {"type": "button", "name": "Open", "selectWorkflow": {"quickSelectKey": "O"}}
+            ]}
+        })).unwrap().root;
+        let options = json!({"mousePosition": {"x": 24.5, "y": 42.0}, "anchoredMode": false});
+        let root_json = serde_json::to_value(&root).unwrap();
+        let body = event("menu-window.show-menu", (&root, &options, 42_u32)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({
+            "k": "event", "ch": "menu-window.show-menu", "args": [root_json, options, 42]
+        }));
     }
 }

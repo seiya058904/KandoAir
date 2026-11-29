@@ -24,6 +24,7 @@ import {
   RenderedChildMenuItem,
   RenderedRootMenuItem,
   RenderedMenuItem,
+  RenderedSubmenuMenuItem,
 } from './rendered-menu-item';
 import { SelectionWedges } from './selection-wedges';
 import { WedgeSeparators } from './wedge-separators';
@@ -71,6 +72,9 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
    * is shown and destroyed when the menu is hidden.
    */
   private root: RenderedRootMenuItem = null;
+
+  /** Items with DOM allocated for the current opening, including visited branches. */
+  private renderedItems: RenderedMenuItem[] = [];
 
   /**
    * This holds some information which is passed to the menu when it is shown from the
@@ -189,7 +193,7 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
       this.settings.triggerCenterClickOnKeyRelease;
 
     this.root = root;
-    this.createRenderData(this.root, this.container);
+    this.createRenderData(this.root, null, 0, 0, { start: 0, end: 0 });
 
     if (this.theme.drawSelectionWedges && this.settings.enableSelectionWedges) {
       this.selectionWedges = new SelectionWedges(this.container);
@@ -240,15 +244,23 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
 
   /** Removes all DOM elements from the menu and resets the root menu item. */
   public clear() {
+    this.pointerInput.onHideMenu();
+    this.centerText.hide();
     this.container.className = 'hidden';
-    this.container.innerHTML = '';
+    this.container.replaceChildren();
+    for (const item of this.renderedItems) {
+      delete item.renderData;
+    }
+    this.renderedItems.length = 0;
     this.root = null;
     this.showMenuOptions = null;
     this.selectionWedges = null;
     this.wedgeSeparators = null;
     this.hoveredItem = null;
+    this.clickedItem = null;
     this.draggedItem = null;
     this.centerItem = null;
+    this.latestInput = null;
     clearTimeout(this.hideTimeout);
     this.hideTimeout = null;
   }
@@ -260,6 +272,9 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
    *   times null is returned.
    */
   public getCurrentRequest(): [RenderedRootMenuItem, ShowMenuOptions] {
+    if (this.hideTimeout) {
+      return [null, null];
+    }
     return [this.root, this.showMenuOptions];
   }
 
@@ -346,7 +361,7 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
 
     const onUpdateState = (state: InputState) => {
       this.latestInput = state;
-      if (this.centerItem) {
+      if (this.centerItem && !this.hideTimeout) {
         this.redraw();
       }
     };
@@ -368,7 +383,10 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
       // it. We also do not trigger selections of the parent item when moving the mouse in
       // the center zone of the menu. This feels more natural and prevents accidental
       // selections.
-      const item = this.hoveredItem || this.clickedItem || this.draggedItem;
+      const item =
+        source === SelectionSource.eClick
+          ? this.hoveredItem
+          : this.hoveredItem || this.clickedItem || this.draggedItem;
       if (
         type === SelectionType.eSubmenuOnly &&
         item &&
@@ -566,12 +584,16 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
     this.container.addEventListener('pointerup', (e) => {
       this.pointerInput.onPointerUpEvent(e);
     });
+    this.container.addEventListener('pointercancel', () => {
+      this.pointerInput.onPointerCancelEvent();
+    });
   }
 
   /** Hides the menu. */
   private hide() {
-    if (!this.hideTimeout) {
+    if (this.root && !this.hideTimeout) {
       this.container.classList.add('hidden');
+      this.pointerInput.onHideMenu();
 
       this.hideTimeout = setTimeout(() => {
         this.clear();
@@ -607,6 +629,15 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
     const selectedParent = item == this.centerItem?.renderData.parent;
 
     this.centerItem = item;
+
+    // Themes can display children and grandchildren of the active item. Materialize
+    // deeper branches only when navigation brings them into that visible range.
+    this.renderChildren(item);
+    if (item.type === 'root' || item.type === 'submenu') {
+      for (const child of item.children) {
+        this.renderChildren(child);
+      }
+    }
 
     // Now we have to position the root element of the menu at a position so that the
     // newly selected menu item is at the mouse position or at the given coordinates (if
@@ -703,8 +734,7 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
     // apply selection-chain transforms/parent wedges once, and update the connectors.
     this.updateCSSClasses();
     this.updateSelectionChainTransforms();
-    this.updateConnectors();
-    this.redraw();
+    this.redraw(true);
   }
 
   /**
@@ -1007,7 +1037,7 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
   }
 
   /** This method updates the transformation of all items in the menu. */
-  private redraw() {
+  private redraw(updateAncestorConnectors = false) {
     const newHoveredItem = this.computeHoveredItem();
 
     // If no item is hovered, if the mouse is over the center of the menu, or if the
@@ -1075,7 +1105,7 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
 
     // Update all transformations.
     this.updateTransform();
-    this.updateConnectors();
+    this.updateConnectors(updateAncestorConnectors);
   }
 
   /**
@@ -1223,11 +1253,8 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
     }
   }
 
-  /**
-   * Iterate over the selection chain and update the length (width) and rotation of all
-   * connector divs so that they connect consecutive menu items.
-   */
-  private updateConnectors() {
+  /** Update the moving connector. Ancestor positions only change during navigation. */
+  private updateConnectors(updateAncestors: boolean) {
     let connectorStartItem = this.centerItem;
     let connectorEndItem = null;
     let drawConnector = true;
@@ -1278,6 +1305,10 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
         connectorStartItem.renderData.connectorDiv.style.transform = `rotate(${angle - 90}deg)`;
       } else {
         connectorStartItem.renderData.connectorDiv.style.width = '0px';
+      }
+
+      if (!updateAncestors) {
+        break;
       }
 
       connectorEndItem = connectorStartItem;
@@ -1345,131 +1376,117 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
     }
   }
 
-  /**
-   * This method assigns the render-data object to each menu item. The render-data object
-   * contains all information that is needed to render the menu item, like its position,
-   * angle, wedge, etc. It also creates the DOM elements for each menu item by calling the
-   * theme's createItem method and appending the created node to the given container.
-   *
-   * @param rootItem The root menu item to create the render data for.
-   * @param rootContainer The container to append the root menu item to.
-   */
-  private createRenderData(rootItem: RenderedMenuItem, rootContainer: HTMLElement) {
-    const queue = [];
+  /** Creates the themed DOM and geometric metadata for one visible item. */
+  private createRenderData(
+    item: RenderedMenuItem,
+    parent: RenderedRootMenuItem | RenderedSubmenuMenuItem | null,
+    index: number,
+    angle: number,
+    wedge: { start: number; end: number }
+  ) {
+    const quickSelectKeySymbol = MenuTheme.getQuickSelectKeySymbol(item, index);
+    const path = parent ? [...parent.renderData.path, index] : [];
+    const level = path.length;
 
-    queue.push({
-      item: rootItem,
-      parent: null,
-      container: rootContainer,
-      level: 0,
-      index: 0,
-      angle: 0,
-      wedge: { start: 0, end: 0 },
-    });
+    item.renderData = {
+      path,
+      parent,
+      position: { x: 0, y: 0 },
+      computedAngle: angle,
+      nodeDiv: this.theme.createItem(item, this.settings, quickSelectKeySymbol),
+      connectorDiv: null,
+      lastConnectorAngle: 0,
+      lastPointerAngle: 0,
+      lastHoveredChildAngle: 0,
+      wedge,
+      parentWedge: { start: 0, end: 0 },
+      quickSelectKeySymbol,
+    };
 
-    while (queue.length > 0) {
-      const { item, parent, container, level, index, angle, wedge } = queue.shift();
+    this.renderedItems.push(item);
 
-      const quickSelectKeySymbol = MenuTheme.getQuickSelectKeySymbol(item, index);
+    const container = parent?.renderData.nodeDiv ?? this.container;
+    if (this.theme.drawChildrenBelow && parent) {
+      container.insertBefore(item.renderData.nodeDiv, container.firstChild);
+    } else {
+      container.appendChild(item.renderData.nodeDiv);
+    }
 
-      item.renderData = {
-        path: parent ? [...parent.renderData.path, index] : [],
-        parent,
-        position: { x: 0, y: 0 },
-        computedAngle: angle,
-        nodeDiv: this.theme.createItem(item, this.settings, quickSelectKeySymbol),
-        connectorDiv: null,
-        lastConnectorAngle: 0,
-        lastPointerAngle: 0,
-        lastHoveredChildAngle: 0,
-        wedge,
-        parentWedge: { start: 0, end: 0 },
-        quickSelectKeySymbol,
-      };
+    // Set the direction of the item. This is used by the theme to position the item
+    // correctly.
+    if (parent) {
+      const dir = math.getDirection(item.renderData.computedAngle, 1.0);
+      item.renderData.nodeDiv.style.setProperty('--dir-x', dir.x.toString());
+      item.renderData.nodeDiv.style.setProperty('--dir-y', dir.y.toString());
+      item.renderData.nodeDiv.style.setProperty(
+        '--angle',
+        item.renderData.computedAngle.toString() + 'deg'
+      );
+      item.renderData.nodeDiv.style.setProperty(
+        '--sibling-count',
+        parent.children.length.toString()
+      );
+      item.renderData.nodeDiv.style.setProperty(
+        '--start-angle',
+        wedge.start.toString() + 'deg'
+      );
+      item.renderData.nodeDiv.style.setProperty(
+        '--end-angle',
+        wedge.end.toString() + 'deg'
+      );
+      item.renderData.nodeDiv.style.setProperty(
+        '--quick-select-key',
+        `'${quickSelectKeySymbol}'`
+      );
 
-      if (this.theme.drawChildrenBelow && level > 0) {
-        container.insertBefore(item.renderData.nodeDiv, container.firstChild);
+      if (level > 1) {
+        item.renderData.nodeDiv.style.setProperty(
+          '--parent-angle',
+          parent.renderData.computedAngle.toString() + 'deg'
+        );
+      }
+
+      if (dir.x < -0.2) {
+        item.renderData.nodeDiv.classList.add('left');
+      } else if (dir.x > 0.2) {
+        item.renderData.nodeDiv.classList.add('right');
+      } else if (dir.y < 0) {
+        item.renderData.nodeDiv.classList.add('top');
       } else {
-        container.appendChild(item.renderData.nodeDiv);
+        item.renderData.nodeDiv.classList.add('bottom');
       }
+    }
 
-      // Set the direction of the item. This is used by the theme to position the item
-      // correctly.
-      if (item.type !== 'root') {
-        const dir = math.getDirection(item.renderData.computedAngle, 1.0);
-        item.renderData.nodeDiv.style.setProperty('--dir-x', dir.x.toString());
-        item.renderData.nodeDiv.style.setProperty('--dir-y', dir.y.toString());
-        item.renderData.nodeDiv.style.setProperty(
-          '--angle',
-          item.renderData.computedAngle.toString() + 'deg'
-        );
-        item.renderData.nodeDiv.style.setProperty(
-          '--sibling-count',
-          parent.children.length.toString()
-        );
-        item.renderData.nodeDiv.style.setProperty(
-          '--start-angle',
-          wedge.start.toString() + 'deg'
-        );
-        item.renderData.nodeDiv.style.setProperty(
-          '--end-angle',
-          wedge.end.toString() + 'deg'
-        );
-        item.renderData.nodeDiv.style.setProperty(
-          '--quick-select-key',
-          `'${quickSelectKeySymbol}'`
-        );
+    item.renderData.nodeDiv.classList.add(`level-${level}`);
+    item.renderData.nodeDiv.classList.add(`type-${item.type}`);
 
-        if (level > 1) {
-          item.renderData.nodeDiv.style.setProperty(
-            '--parent-angle',
-            parent.renderData.computedAngle.toString() + 'deg'
-          );
-        }
+    if (item.type === 'submenu' || item.type === 'root') {
+      item.renderData.connectorDiv = document.createElement('div');
+      item.renderData.connectorDiv.classList.add('connector');
+      item.renderData.nodeDiv.appendChild(item.renderData.connectorDiv);
+    }
+  }
 
-        if (dir.x < -0.2) {
-          item.renderData.nodeDiv.classList.add('left');
-        } else if (dir.x > 0.2) {
-          item.renderData.nodeDiv.classList.add('right');
-        } else if (dir.y < 0) {
-          item.renderData.nodeDiv.classList.add('top');
-        } else {
-          item.renderData.nodeDiv.classList.add('bottom');
-        }
-      }
+  /** Computes a submenu's geometry and creates its immediate child nodes once. */
+  private renderChildren(item: RenderedMenuItem) {
+    if (item.type !== 'root' && item.type !== 'submenu') {
+      return;
+    }
+    if (item.renderData.childrenRendered) {
+      return;
+    }
+    item.renderData.childrenRendered = true;
 
-      item.renderData.nodeDiv.classList.add(`level-${level}`);
-      item.renderData.nodeDiv.classList.add(`type-${item.type}`);
+    const parentAngle =
+      item.type === 'submenu' ? (item.renderData.computedAngle + 180) % 360 : undefined;
+    const angles = math.computeItemAngles(item.children, parentAngle);
+    const wedges = math.computeItemWedges(angles, parentAngle);
+    if (item.type === 'submenu') {
+      item.renderData.parentWedge = wedges.parentWedge;
+    }
 
-      if (item.type === 'submenu' || item.type === 'root') {
-        item.renderData.connectorDiv = document.createElement('div');
-        item.renderData.connectorDiv.classList.add('connector');
-        item.renderData.nodeDiv.appendChild(item.renderData.connectorDiv);
-
-        let angles;
-        let wedges;
-        if (item.type === 'root') {
-          angles = math.computeItemAngles(item.children);
-          wedges = math.computeItemWedges(angles);
-        } else {
-          const parentAngle = (item.renderData.computedAngle + 180) % 360;
-          angles = math.computeItemAngles(item.children, parentAngle);
-          wedges = math.computeItemWedges(angles, parentAngle);
-          item.renderData.parentWedge = wedges.parentWedge;
-        }
-
-        for (let i = 0; i < item.children.length; ++i) {
-          queue.push({
-            item: item.children[i] as RenderedChildMenuItem,
-            parent: item,
-            container: item.renderData.nodeDiv,
-            level: level + 1,
-            index: i,
-            angle: angles[i],
-            wedge: wedges.itemWedges[i],
-          });
-        }
-      }
+    for (let i = 0; i < item.children.length; ++i) {
+      this.createRenderData(item.children[i], item, i, angles[i], wedges.itemWedges[i]);
     }
   }
 

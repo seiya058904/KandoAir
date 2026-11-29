@@ -22,10 +22,7 @@ let simpleIconsTitles: Map<string, string> | null = null;
 let materialSymbolNames: Array<string> | null = null;
 let emojiEntries: Array<Array<string>> | null = null;
 
-/**
- * Attaches the searchable icon indexes to the built-in icon themes. Keeping these imports
- * inside the settings renderer keeps the menu window bundle ~750 KB smaller and faster.
- */
+/** Attaches searchable indexes to the current built-in themes on first use of the picker. */
 export function attachIconPickerData() {
   const themes = IconThemeRegistry.getInstance().getThemes();
 

@@ -23,7 +23,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetProcessWorkingSetSize,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -293,41 +293,45 @@ pub fn set_auto_start(enable: bool) -> Result<(), String> {
     }
 }
 
-/// Releases unused working set pages of the native host process while idle.
-pub fn trim_working_set() {
-    unsafe {
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-    }
-}
-
-/// Matches a Kando condition string against an app name or window title.
+/// A Kando condition on an app name or window title, compiled once per configuration.
 ///
 /// Plain strings match as case-insensitive substrings. Strings wrapped in `/pattern/flags`
 /// (e.g. `/code|notepad/i`, `/^Code\.exe$/`) are evaluated as regular expressions.
-pub fn matches_condition(pattern: &str, value: &str) -> bool {
-    let pattern = pattern.trim();
-    if pattern.is_empty() {
-        return true;
-    }
-    if let Some(rest) = pattern.strip_prefix('/')
-        && let Some(end) = rest.rfind('/')
-    {
-        let body = &rest[..end];
-        let flags = &rest[end + 1..];
-        let valid_flags = flags
-            .chars()
-            .all(|c| matches!(c, 'i' | 'm' | 's' | 'g' | 'u'));
-        if valid_flags
-            && let Ok(re) = regex_lite::RegexBuilder::new(body)
-                .case_insensitive(flags.contains('i'))
-                .multi_line(flags.contains('m'))
-                .dot_matches_new_line(flags.contains('s'))
-                .build()
+pub enum ConditionMatcher {
+    Substring(String),
+    Regex(regex_lite::Regex),
+}
+
+impl ConditionMatcher {
+    pub fn new(pattern: &str) -> Self {
+        let pattern = pattern.trim();
+        if let Some(rest) = pattern.strip_prefix('/')
+            && let Some(end) = rest.rfind('/')
         {
-            return re.is_match(value);
+            let body = &rest[..end];
+            let flags = &rest[end + 1..];
+            let valid_flags = flags
+                .chars()
+                .all(|c| matches!(c, 'i' | 'm' | 's' | 'g' | 'u'));
+            if valid_flags
+                && let Ok(regex) = regex_lite::RegexBuilder::new(body)
+                    .case_insensitive(flags.contains('i'))
+                    .multi_line(flags.contains('m'))
+                    .dot_matches_new_line(flags.contains('s'))
+                    .build()
+            {
+                return Self::Regex(regex);
+            }
+        }
+        Self::Substring(pattern.to_lowercase())
+    }
+
+    pub fn matches(&self, value: &str) -> bool {
+        match self {
+            Self::Substring(pattern) => pattern.is_empty() || value.to_lowercase().contains(pattern),
+            Self::Regex(regex) => regex.is_match(value),
         }
     }
-    value.to_lowercase().contains(&pattern.to_lowercase())
 }
 
 fn is_window_cloaked(hwnd: HWND) -> bool {
@@ -347,20 +351,23 @@ fn is_window_cloaked(hwnd: HWND) -> bool {
 /// Finds the first visible top-level window matching `app_name` and/or `window_name` and
 /// brings it to the foreground. Returns true if a matching window was found.
 pub fn focus_matching_window(app_name: Option<&str>, window_name: Option<&str>) -> bool {
-    let app_filter = app_name.map(str::trim).filter(|s| !s.is_empty());
-    let win_filter = window_name.map(str::trim).filter(|s| !s.is_empty());
+    let compile = |pattern: Option<&str>| {
+        pattern.map(str::trim).filter(|s| !s.is_empty()).map(ConditionMatcher::new)
+    };
+    let app_filter = compile(app_name);
+    let win_filter = compile(window_name);
     if app_filter.is_none() && win_filter.is_none() {
         return false;
     }
 
-    struct Search<'a> {
-        app_filter: Option<&'a str>,
-        win_filter: Option<&'a str>,
+    struct Search {
+        app_filter: Option<ConditionMatcher>,
+        win_filter: Option<ConditionMatcher>,
         found: Option<HWND>,
     }
 
     extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let search = unsafe { &mut *(lparam.0 as *mut Search<'_>) };
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
         unsafe {
             if !IsWindowVisible(hwnd).as_bool() || is_window_cloaked(hwnd) {
                 return BOOL(1);
@@ -391,10 +398,12 @@ pub fn focus_matching_window(app_name: Option<&str>, window_name: Option<&str>) 
         }
         let app_ok = search
             .app_filter
-            .is_none_or(|p| matches_condition(p, &app));
+            .as_ref()
+            .is_none_or(|p| p.matches(&app));
         let win_ok = search
             .win_filter
-            .is_none_or(|p| matches_condition(p, &title));
+            .as_ref()
+            .is_none_or(|p| p.matches(&title));
         if app_ok && win_ok {
             search.found = Some(hwnd);
             return BOOL(0);
@@ -564,6 +573,7 @@ mod tests {
 
     #[test]
     fn condition_matching_supports_substrings_and_slash_patterns() {
+        let matches_condition = |pattern, value| ConditionMatcher::new(pattern).matches(value);
         assert!(matches_condition("", "anything"));
         assert!(matches_condition("code", "Code.exe"));
         assert!(!matches_condition("firefox", "Code.exe"));

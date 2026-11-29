@@ -33,7 +33,7 @@ body:
     attributes:
       label: KandoAir Version
       description: What version of KandoAir are you running?
-      placeholder: e.g. "v0.1.0" or "latest from kandoair branch"
+      placeholder: e.g. "v0.1.1" or "latest from kandoair branch"
     validations:
       required: true
   - type: dropdown

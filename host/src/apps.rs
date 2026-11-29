@@ -9,7 +9,7 @@
 //! icons on demand. Rendered icons are cached as PNG files on disk.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::*;
@@ -20,7 +20,7 @@ use windows::Win32::System::Com::{
     STREAM_SEEK_SET,
 };
 use windows::Win32::UI::Shell::*;
-use windows::core::Interface;
+use windows::core::{Interface, PWSTR};
 
 use crate::log;
 
@@ -37,7 +37,26 @@ impl AppInfo {
     }
 }
 
-static APPS: Mutex<Option<Vec<AppInfo>>> = Mutex::new(None);
+#[derive(Default)]
+struct AppsCache {
+    generation: u64,
+    apps: Option<Arc<[AppInfo]>>,
+}
+
+static APPS: Mutex<AppsCache> = Mutex::new(AppsCache {
+    generation: 0,
+    apps: None,
+});
+// Only workers wait for enumeration. The UI thread can invalidate the cache immediately.
+static ENUMERATE_APPS: Mutex<()> = Mutex::new(());
+
+fn take_string(value: PWSTR) -> String {
+    unsafe {
+        let text = value.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(value.0.cast()));
+        text
+    }
+}
 
 fn enumerate() -> Vec<AppInfo> {
     let mut apps = Vec::new();
@@ -60,57 +79,58 @@ fn enumerate() -> Vec<AppInfo> {
             let Ok(item2) = item.cast::<IShellItem2>() else {
                 continue;
             };
-            let name = item2.GetString(&PKEY_ItemNameDisplay);
-            let id = item2.GetString(&PKEY_AppUserModel_ID);
-            if let (Ok(name), Ok(id)) = (name, id) {
-                let app = AppInfo {
-                    name: name.to_string().unwrap_or_default(),
-                    id: id.to_string().unwrap_or_default(),
-                };
-                CoTaskMemFree(Some(name.0 as *const _));
-                CoTaskMemFree(Some(id.0 as *const _));
-                if !app.name.is_empty() && !app.id.is_empty() {
-                    apps.push(app);
-                }
+            let name = item2.GetString(&PKEY_ItemNameDisplay).map(take_string);
+            let id = item2.GetString(&PKEY_AppUserModel_ID).map(take_string);
+            if let (Ok(name), Ok(id)) = (name, id) && !name.is_empty() && !id.is_empty() {
+                apps.push(AppInfo { name, id });
             }
         }
     }
-    apps.sort_by_key(|a| a.name.to_lowercase());
+    apps.sort_by_cached_key(|a| a.name.to_lowercase());
     apps
 }
 
 /// Returns the installed apps, enumerating them if necessary. Must be called on a thread
 /// with COM initialized; enumeration takes a few hundred milliseconds.
-pub fn installed() -> Vec<AppInfo> {
-    let mut cache = APPS.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.is_none() {
-        let started = std::time::Instant::now();
-        let apps = enumerate();
-        log!("enumerated {} apps in {:?}", apps.len(), started.elapsed());
-        *cache = Some(apps);
+pub fn installed() -> Arc<[AppInfo]> {
+    if let Some(apps) = APPS.lock().unwrap_or_else(|e| e.into_inner()).apps.clone() {
+        return apps;
     }
-    cache.clone().unwrap_or_default()
+    let _enumeration = ENUMERATE_APPS.lock().unwrap_or_else(|e| e.into_inner());
+    let generation = {
+        let cache = APPS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(apps) = &cache.apps {
+            return Arc::clone(apps);
+        }
+        cache.generation
+    };
+    let started = std::time::Instant::now();
+    let apps: Arc<[AppInfo]> = enumerate().into();
+    log!("enumerated {} apps in {:?}", apps.len(), started.elapsed());
+    let mut cache = APPS.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.generation == generation {
+        cache.apps = Some(Arc::clone(&apps));
+    }
+    apps
 }
 
 /// Forgets the enumerated apps (called when the settings window closes).
 pub fn forget() {
-    *APPS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let apps = {
+        let mut cache = APPS.lock().unwrap_or_else(|e| e.into_inner());
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.apps.take()
+    };
+    drop(apps);
 }
 
 /// Finds an installed app by display name, AppUserModelID or launch target without
 /// cloning the full app list.
 pub fn find(key: &str) -> Option<AppInfo> {
-    let mut cache = APPS.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.is_none() {
-        let started = std::time::Instant::now();
-        let apps = enumerate();
-        log!("enumerated {} apps in {:?}", apps.len(), started.elapsed());
-        *cache = Some(apps);
-    }
-    cache
-        .as_ref()?
+    let launch_id = key.strip_prefix(r"shell:AppsFolder\");
+    installed()
         .iter()
-        .find(|a| a.name == key || a.id == key || a.launch_target() == key)
+        .find(|a| a.name == key || a.id == key || launch_id == Some(a.id.as_str()))
         .cloned()
 }
 

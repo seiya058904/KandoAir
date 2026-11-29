@@ -62,6 +62,9 @@ type RenderData = {
    */
   connectorDiv: HTMLElement;
 
+  /** Whether this item's direct children have been materialized for this opening. */
+  childrenRendered?: boolean;
+
   /**
    * The rotation of the connectors is transitioned using CSS. In order to avoid 360°
    * flips, we store an accumulated rotation here.

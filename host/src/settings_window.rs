@@ -31,7 +31,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
-use crate::app::{self, App, Page, ShowRequest};
+use crate::app::{self, App, Page, PageTarget, ShowRequest};
 use crate::apps;
 use crate::config::{self, Action, GeneralSettings, MenuItem, MenuSettings, Workflow};
 use crate::dialogs::{self, Kind};
@@ -72,6 +72,7 @@ struct WindowState {
 }
 
 pub struct SettingsWindow {
+    pub id: u64,
     pub hwnd: HWND,
     /// The window's own WebView2 environment. Its browser processes exit when the window
     /// is destroyed, which releases all memory used by the settings.
@@ -268,6 +269,7 @@ impl SettingsWindow {
             )?;
 
             Ok(SettingsWindow {
+                id: app.next_window_id(),
                 hwnd,
                 environment: RefCell::new(None),
                 controller: RefCell::new(None),
@@ -446,7 +448,7 @@ impl SettingsWindow {
 
 /// Shows the settings window, creating it if necessary.
 pub fn show(app: &App) {
-    if let Some(window) = app.settings_window.borrow().clone() {
+    if let Some(window) = window(app) {
         window.focus();
         return;
     }
@@ -488,7 +490,7 @@ pub fn show(app: &App) {
         *window.environment.borrow_mut() = Some(environment.clone());
         let window_for_callback = window.clone();
         let environment_for_icons = environment.clone();
-        let result = webview::create_controller(&environment, window.hwnd, move |controller| {
+        let result = webview::create_controller(&environment, window.hwnd, false, move |controller| {
             let Some(app) = app::app() else { return };
             let window = window_for_callback;
             if !is_current(&app, &window) {
@@ -527,7 +529,8 @@ pub fn show(app: &App) {
                     return;
                 }
             };
-            app.attach_page(&webview, Page::Settings, window.hwnd);
+            let target = PageTarget { page: Page::Settings, id: window.id };
+            app.attach_page(&webview, target, window.hwnd);
             app.attach_icons(&webview, environment_for_icons);
             webview::fit_to_window(&controller, window.hwnd);
             unsafe {
@@ -583,7 +586,7 @@ pub fn discard_window(app: &App, hwnd: HWND) {
 /// Updates the settings window's DWM dark mode, acrylic backdrop and WebView2 background
 /// immediately when the system color scheme or settings window flavor changes.
 pub fn on_dark_mode_changed(app: &App, _dark: bool) {
-    if let Some(window) = app.settings_window.borrow().clone() {
+    if let Some(window) = window(app) {
         let flavor = app.general.borrow().settings_window_flavor.clone();
         let transparent = flavor.starts_with("transparent") && shell::windows_build() >= 22621;
         window.apply_frame(transparent, use_dark_frame(app));
@@ -610,9 +613,8 @@ pub fn is_deferred(channel: &str) -> bool {
     )
 }
 
-fn installed_apps_json(cache: bool) -> Value {
+fn installed_apps_json() -> Value {
     let apps = apps::installed();
-    let _ = cache;
     Value::Array(
         apps.iter()
             .map(|a| {
@@ -723,7 +725,7 @@ fn item_for_dropped_file(name: &str, path: &str) -> Option<Value> {
 
 /// Handles the channels of `SETTINGS_WINDOW_API`. Returns `None` for deferred replies
 /// and unknown channels.
-pub fn handle_request(app: &App, request: &Request) -> Option<Result<Value, String>> {
+pub fn handle_request(app: &App, target: PageTarget, request: &Request) -> Option<Result<Value, String>> {
     let id = request.id;
     let result: Result<Value, String> = match request.channel.as_str() {
         "settings-window.ready" => {
@@ -741,7 +743,7 @@ pub fn handle_request(app: &App, request: &Request) -> Option<Result<Value, Stri
             "chromeVersion": shell::webview2_version().unwrap_or_default(),
         })),
         "settings-window.get-wm-info" => {
-            let p = crate::menu_window::Placement::at_pointer();
+            let p = crate::menu_window::Placement::at(crate::menu_window::Placement::pointer());
             let wa = p.work_area;
             let fg = unsafe { GetForegroundWindow() };
             let (app_name, window_name) = shell::window_app_and_title(fg);
@@ -808,7 +810,7 @@ pub fn handle_request(app: &App, request: &Request) -> Option<Result<Value, Stri
                     let title = i18n.t(s::SAVE_PRESET_ERROR_TITLE);
                     let message = i18n.t_with(s::SAVE_PRESET_ERROR_MESSAGE, &[("error", &error)]);
                     drop(i18n);
-                    app.defer(move |app| {
+                    app.defer_for_page(target, move |app| {
                         dialogs::message(owner(app), Kind::Error, &title, &message, None);
                     });
                 }
@@ -860,7 +862,7 @@ pub fn handle_request(app: &App, request: &Request) -> Option<Result<Value, Stri
         }
         "settings-window.get-installed-apps" => {
             if let Some(id) = id {
-                app::reply_from_worker(Page::Settings, id, || Ok(installed_apps_json(true)));
+                app::reply_from_worker(target, id, || Ok(installed_apps_json()));
             }
             return None;
         }
@@ -868,7 +870,7 @@ pub fn handle_request(app: &App, request: &Request) -> Option<Result<Value, Stri
             if let Some(id) = id {
                 let name = request.str_arg(0).to_string();
                 let path = request.files.first().cloned().unwrap_or_default();
-                app::reply_from_worker(Page::Settings, id, move || {
+                app::reply_from_worker(target, id, move || {
                     Ok(item_for_dropped_file(&name, &path).unwrap_or(Value::Null))
                 });
             }
@@ -897,38 +899,38 @@ pub fn handle_request(app: &App, request: &Request) -> Option<Result<Value, Stri
         "settings-window.open-file-picker" => {
             if let Some(id) = id {
                 let options = request.arg(0).clone();
-                app.defer(move |app| {
+                app.defer_for_page(target, move |app| {
                     let path = dialogs::open_file(owner(app), &options).unwrap_or_default();
-                    app.reply(Page::Settings, id, Ok(json!(path)));
+                    app.reply(target, id, Ok(json!(path)));
                 });
             }
             return None;
         }
         "settings-window.backup-general-settings" | "settings-window.backup-menu-settings" => {
             let general = request.channel.ends_with("general-settings");
-            app.defer(move |app| backup(app, general));
+            app.defer_for_page(target, move |app| backup(app, general));
             Ok(Value::Null)
         }
         "settings-window.restore-general-settings" | "settings-window.restore-menu-settings" => {
             let general = request.channel.ends_with("general-settings");
-            app.defer(move |app| restore(app, general));
+            app.defer_for_page(target, move |app| restore(app, general));
             Ok(Value::Null)
         }
         "settings-window.export-menu" => {
             if let Some(id) = id {
                 let index = request.arg(0).as_u64().map(|i| i as usize);
-                app.defer(move |app| {
+                app.defer_for_page(target, move |app| {
                     let result = index.map(|i| export_menu(app, i)).unwrap_or(false);
-                    app.reply(Page::Settings, id, Ok(json!(result)));
+                    app.reply(target, id, Ok(json!(result)));
                 });
             }
             return None;
         }
         "settings-window.import-menu" => {
             if let Some(id) = id {
-                app.defer(move |app| {
+                app.defer_for_page(target, move |app| {
                     let result = import_menu(app);
-                    app.reply(Page::Settings, id, Ok(json!(result)));
+                    app.reply(target, id, Ok(json!(result)));
                 });
             }
             return None;
@@ -1190,6 +1192,14 @@ extern "system" fn settings_wndproc(
                         "settings-window.maximized-changed",
                         vec![json!(maximized)],
                     );
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOVE => {
+            if let Some(controller) = this.and_then(|window| window.controller()) {
+                unsafe {
+                    let _ = controller.NotifyParentWindowPositionChanged();
                 }
             }
             LRESULT(0)

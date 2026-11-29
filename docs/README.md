@@ -14,6 +14,7 @@ Here are quick links to get started on Windows:
 - [GitHub Releases](https://github.com/seiya058904/KandoAir/releases)
 - [Usage, CLI & Portable Mode](../README.md#usage)
 - [Build from Source & Run Checks](../README.md#how-it-works)
+- [Windows Performance Benchmark](performance.md)
 - [Upstream Kando Config-file Reference](https://kando.menu/config-files/)
 
 <p align="center"><img src ="img/hr.svg" /></p>

@@ -11,11 +11,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::TrySuspendCompletedHandler;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -23,10 +22,10 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Interface, w};
+use windows::core::{HSTRING, w};
 
 use crate::actions::{self, Failure, Placeholders};
-use crate::config::{self, Action, Files, GeneralSettings, Menu, MenuItem, MenuSettings};
+use crate::config::{self, Action, Files, GeneralSettings, Menu, MenuItem, MenuSettings, ScreenArea};
 use crate::hotkey::{self, Hotkeys};
 use crate::i18n::I18n;
 use crate::ipc::{self, Request};
@@ -53,7 +52,7 @@ const TIMER_SAVE_MENUS: usize = 13;
 const TIMER_TRAY_CLEANUP: usize = 14;
 const TIMER_RETRY_MENU: usize = 15;
 
-/// Delay after hiding the menu before its web view is trimmed and suspended.
+/// Delay after hiding the menu before its web view is suspended.
 const MENU_IDLE_DELAY_MS: u32 = 5000;
 /// Consecutive automatic attempts to recreate a failed menu web view. After that, the
 /// menu is only recreated when it is requested again.
@@ -69,6 +68,13 @@ const TRAY_MENU_BASE: u32 = 100;
 pub enum Page {
     Menu,
     Settings,
+}
+
+/// An individual WebView lifetime. A reopened window may reuse its HWND or JavaScript IDs.
+#[derive(Clone, Copy)]
+pub struct PageTarget {
+    pub page: Page,
+    pub id: u64,
 }
 
 /// The reasons for showing a menu.
@@ -118,7 +124,7 @@ enum WorkerEvent {
         failure: Option<Failure>,
     },
     Reply {
-        page: Page,
+        target: PageTarget,
         id: u64,
         result: Result<Value, String>,
     },
@@ -159,13 +165,13 @@ pub fn spawn_worker(job: impl FnOnce() + Send + 'static) {
 
 /// Runs `job` on a worker thread and sends its result as reply to an invocation.
 pub fn reply_from_worker(
-    page: Page,
+    target: PageTarget,
     id: u64,
     job: impl FnOnce() -> Result<Value, String> + Send + 'static,
 ) {
     spawn_worker(move || {
         let result = job();
-        post_worker_event(WorkerEvent::Reply { page, id, result });
+        post_worker_event(WorkerEvent::Reply { target, id, result });
     });
 }
 
@@ -211,6 +217,8 @@ fn enqueue_icon_job(id: u64, name: String, cache_dir: PathBuf) {
 #[derive(Default)]
 struct MenuState {
     last_menu: Option<Menu>,
+    /// Identity of the menu tree the renderer is currently allowed to interact with.
+    opening: Option<u32>,
     /// Index per normalized shortcut used to cycle through menus with the same shortcut.
     menu_indices: HashMap<String, usize>,
     /// Inhibition of the open menu's own shortcut.
@@ -226,6 +234,117 @@ struct MenuState {
     pending_macro: Option<Vec<actions::MacroKey>>,
     /// True after a close was requested from the renderer or the host.
     closing: bool,
+    close_deadline: Option<Instant>,
+}
+
+impl MenuState {
+    fn accepts_opening(&self, value: &Value) -> bool {
+        self.opening.is_some_and(|id| value.as_u64() == Some(id.into()))
+    }
+}
+
+type ShortcutKey = (u32, u32);
+
+#[derive(Default)]
+struct MenuTriggers {
+    keys: HashMap<String, ShortcutKey>,
+    menus: HashMap<ShortcutKey, Vec<TriggeredMenu>>,
+    layout_menus: Vec<(String, TriggeredMenu)>,
+}
+
+struct TriggeredMenu {
+    index: usize,
+    app_name: Option<shell::ConditionMatcher>,
+    window_name: Option<shell::ConditionMatcher>,
+    screen_area: Option<ScreenArea>,
+}
+
+impl MenuTriggers {
+    fn compile(settings: &MenuSettings) -> Self {
+        let mut triggers = Self::default();
+        let compile_pattern = |pattern: Option<&str>| {
+            pattern.map(str::trim).filter(|s| !s.is_empty()).map(shell::ConditionMatcher::new)
+        };
+        for (index, menu) in settings.menus.iter().enumerate() {
+            let layout_sensitive = hotkey::uses_current_keyboard_layout(&menu.shortcut);
+            let key = (!layout_sensitive).then(|| triggers.key(&menu.shortcut)).flatten();
+            if !layout_sensitive && key.is_none() {
+                continue;
+            }
+            let conditions = menu.conditions.as_ref();
+            let candidate = TriggeredMenu {
+                index,
+                app_name: compile_pattern(conditions.and_then(|c| c.app_name.as_deref())),
+                window_name: compile_pattern(conditions.and_then(|c| c.window_name.as_deref())),
+                screen_area: conditions.and_then(|c| c.screen_area).filter(|a| !a.is_empty()),
+            };
+            if let Some(key) = key {
+                triggers.keys.entry(menu.shortcut.clone()).or_insert(key);
+                triggers.menus.entry(key).or_default().push(candidate);
+            } else {
+                // Layout-dependent keys are resolved at dispatch, as before.
+                triggers.layout_menus.push((menu.shortcut.clone(), candidate));
+            }
+        }
+        triggers
+    }
+
+    fn key(&self, shortcut: &str) -> Option<ShortcutKey> {
+        self.keys.get(shortcut).copied().or_else(|| {
+            hotkey::parse(shortcut).ok().map(|a| (a.modifiers.0, a.vk))
+        })
+    }
+
+    fn choose(&self, trigger: &str, context: &Placeholders, cycle_index: usize) -> Option<usize> {
+        let key = self.key(trigger);
+        let fixed = key.and_then(|key| self.menus.get(&key)).into_iter().flatten();
+        let layout = self.layout_menus.iter().filter_map(|(shortcut, menu)| {
+            let matches = shortcut == trigger || key.is_some_and(|key| self.key(shortcut) == Some(key));
+            matches.then_some(menu)
+        });
+        let scored = fixed.chain(layout).filter_map(|m| m.score(context).map(|score| (m.index, score)));
+        if cycle_index == 0 {
+            // max_by_key selects the last equal maximum; prefer the earliest configured menu.
+            return scored.max_by_key(|(index, score)| (*score, std::cmp::Reverse(*index)))
+                .map(|(index, _)| index);
+        }
+
+        let mut best_score = 0;
+        let mut matching = Vec::new();
+        for (index, score) in scored {
+            if score > best_score {
+                best_score = score;
+                matching.clear();
+            }
+            if score == best_score {
+                matching.push(index);
+            }
+        }
+        if !self.layout_menus.is_empty() {
+            // The two matching sources can interleave in the user's configuration.
+            matching.sort_unstable();
+        }
+        matching.get(cycle_index.checked_rem(matching.len())?).copied()
+    }
+}
+
+impl TriggeredMenu {
+    fn score(&self, context: &Placeholders) -> Option<usize> {
+        if self.app_name.as_ref().is_some_and(|p| !p.matches(&context.app_name))
+            || self.window_name.as_ref().is_some_and(|p| !p.matches(&context.window_name))
+            || self.screen_area.is_some_and(|area| {
+                area.x_min.is_some_and(|x| context.pointer_x < x)
+                    || area.x_max.is_some_and(|x| context.pointer_x > x)
+                    || area.y_min.is_some_and(|y| context.pointer_y < y)
+                    || area.y_max.is_some_and(|y| context.pointer_y > y)
+            })
+        {
+            return None;
+        }
+        Some(usize::from(self.app_name.is_some())
+            + usize::from(self.window_name.is_some())
+            + usize::from(self.screen_area.is_some()))
+    }
 }
 
 pub struct App {
@@ -234,6 +353,7 @@ pub struct App {
     host: Cell<HWND>,
     pub general: RefCell<GeneralSettings>,
     pub menus: RefCell<MenuSettings>,
+    menu_triggers: RefCell<MenuTriggers>,
     pub i18n: RefCell<I18n>,
     hotkeys: RefCell<Option<Hotkeys>>,
     tray: RefCell<Option<Tray>>,
@@ -244,13 +364,13 @@ pub struct App {
     menu_ready: Cell<bool>,
     menu_retries: Cell<u32>,
     pending_show: RefCell<Option<ShowRequest>>,
+    next_window_id: Cell<u64>,
+    next_menu_opening: Cell<u32>,
     state: RefCell<MenuState>,
     pub settings_window: RefCell<Option<Rc<SettingsWindow>>>,
     dark_mode: Cell<bool>,
     pause_inhibition: Cell<u32>,
     notified_failures: RefCell<Vec<String>>,
-    suspended: Cell<bool>,
-    show_started: Cell<Option<Instant>>,
     taskbar_created: u32,
     deferred: RefCell<Vec<DeferredTask>>,
 }
@@ -317,6 +437,7 @@ impl App {
             files,
             host: Cell::new(HWND::default()),
             general: RefCell::new(general),
+            menu_triggers: RefCell::new(MenuTriggers::compile(&menus)),
             menus: RefCell::new(menus),
             i18n: RefCell::new(i18n),
             hotkeys: RefCell::new(None),
@@ -328,13 +449,13 @@ impl App {
             menu_ready: Cell::new(false),
             menu_retries: Cell::new(0),
             pending_show: RefCell::new(None),
+            next_window_id: Cell::new(1),
+            next_menu_opening: Cell::new(1),
             state: RefCell::new(MenuState::default()),
             settings_window: RefCell::new(None),
             dark_mode: Cell::new(shell::dark_mode()),
             pause_inhibition: Cell::new(0),
             notified_failures: RefCell::new(Vec::new()),
-            suspended: Cell::new(false),
-            show_started: Cell::new(None),
             taskbar_created,
             deferred: RefCell::new(Vec::new()),
             paths,
@@ -498,6 +619,12 @@ impl App {
         &self.files
     }
 
+    pub fn next_window_id(&self) -> u64 {
+        let id = self.next_window_id.get();
+        self.next_window_id.set(id.wrapping_add(1));
+        id
+    }
+
     fn bind_shortcuts(&self) {
         let shortcuts: Vec<String> = self
             .menus
@@ -535,7 +662,7 @@ impl App {
         {
             settings_window::on_dark_mode_changed(self, self.dark_mode.get());
         }
-        if let Some(menu) = self.menu_window.borrow().clone() {
+        if let Some(menu) = self.menu() {
             if new.zoom_factor != old.zoom_factor {
                 menu.set_zoom(new.zoom_factor);
             }
@@ -564,6 +691,13 @@ impl App {
         let new = MenuSettings::from_value(&merged)?;
         if new == old {
             return Ok(());
+        }
+        if new.menus.len() != old.menus.len()
+            || new.menus.iter().zip(&old.menus).any(|(new, old)| {
+                new.shortcut != old.shortcut || new.conditions != old.conditions
+            })
+        {
+            *self.menu_triggers.borrow_mut() = MenuTriggers::compile(&new);
         }
         *self.menus.borrow_mut() = new.clone();
         self.schedule_save_menus();
@@ -598,7 +732,8 @@ impl App {
         &self,
         callback: impl FnOnce(&App, &ICoreWebView2Environment) + 'static,
     ) {
-        if let Some(environment) = self.environment.borrow().clone() {
+        let environment = self.environment.borrow().clone();
+        if let Some(environment) = environment {
             callback(self, &environment);
             return;
         }
@@ -659,15 +794,19 @@ impl App {
 
     /// Connects a web view to the message router and the navigation guard. `hwnd` is the
     /// window hosting the web view; process failures are only handled for that window.
-    pub fn attach_page(&self, webview: &ICoreWebView2, page: Page, hwnd: HWND) {
+    pub fn attach_page(&self, webview: &ICoreWebView2, target: PageTarget, hwnd: HWND) {
+        let page = target.page;
         let _ = webview::on_message(webview, move |json, source, files| {
             if !webview::is_app_url(&source) {
                 log!("ignoring message from {source}");
                 return;
             }
             let Some(app) = app() else { return };
+            if !app.page_is_current(target) {
+                return;
+            }
             match ipc::parse(&json, files) {
-                Some(request) => app.handle_request(page, request),
+                Some(request) => app.handle_request(target, request),
                 None => log!("invalid message: {json}"),
             }
         });
@@ -680,7 +819,7 @@ impl App {
             log!("WebView2 process failed ({page:?}): {}", kind.0);
             // Recover from the message loop instead of inside the WebView2 event handler.
             if let Some(app) = app() {
-                app.defer(move |app| app.on_process_failed(page, kind, hwnd));
+                app.defer_for_page(target, move |app| app.on_process_failed(page, kind, hwnd));
             }
         });
     }
@@ -739,6 +878,14 @@ impl App {
         }
     }
 
+    fn page_is_current(&self, target: PageTarget) -> bool {
+        let id = match target.page {
+            Page::Menu => self.menu_window.borrow().as_ref().map(|w| w.id),
+            Page::Settings => self.settings_window.borrow().as_ref().map(|w| w.id),
+        };
+        id == Some(target.id)
+    }
+
     pub fn post_event(&self, page: Page, channel: &str, args: Vec<Value>) {
         if page == Page::Menu && !self.menu_ready.get() {
             return;
@@ -747,12 +894,15 @@ impl App {
             self.resume_menu();
         }
         if let Some(webview) = self.page_webview(page) {
-            webview::post_json(&webview, &ipc::event(channel, args));
+            match ipc::event(channel, args) {
+                Ok(json) => webview::post_json(&webview, &json),
+                Err(e) => log!("failed to serialize {channel}: {e}"),
+            }
         }
     }
 
-    pub fn reply(&self, page: Page, id: u64, result: Result<Value, String>) {
-        if let Some(webview) = self.page_webview(page) {
+    pub fn reply(&self, target: PageTarget, id: u64, result: Result<Value, String>) {
+        if self.page_is_current(target) && let Some(webview) = self.page_webview(target.page) {
             webview::post_json(&webview, &ipc::reply(id, result));
         }
     }
@@ -761,23 +911,23 @@ impl App {
     // Request routing
     // ---------------------------------------------------------------------------------- //
 
-    fn handle_request(&self, page: Page, request: Request) {
+    fn handle_request(&self, target: PageTarget, request: Request) {
         let id = request.id;
-        let result = match self.handle_common(page, &request) {
+        let result = match self.handle_common(target.page, &request) {
             Some(result) => Some(result),
-            None => match page {
+            None => match target.page {
                 Page::Menu => self.handle_menu_request(&request),
-                Page::Settings => settings_window::handle_request(self, &request),
+                Page::Settings => settings_window::handle_request(self, target, &request),
             },
         };
         match (id, result) {
-            (Some(id), Some(result)) => self.reply(page, id, result),
+            (Some(id), Some(result)) => self.reply(target, id, result),
             (Some(id), None) => {
                 // Deferred replies are sent later by the handler. Unknown channels fail.
                 if !settings_window::is_deferred(&request.channel) {
                     log!("unknown channel {}", request.channel);
                     self.reply(
-                        page,
+                        target,
                         id,
                         Err(format!("unknown channel {}", request.channel)),
                     );
@@ -834,7 +984,7 @@ impl App {
                 log!("menu page ready");
                 self.menu_ready.set(true);
                 self.menu_retries.set(0);
-                // Trim and suspend the menu until it is shown for the first time.
+                // Suspend the menu until it is shown for the first time.
                 unsafe {
                     SetTimer(
                         Some(self.host.get()),
@@ -848,19 +998,27 @@ impl App {
                     self.show_menu(pending);
                 }
             }
-            "menu-window.shown" => {
-                if let Some(started) = self.show_started.take() {
-                    log!(
-                        "menu shown: hotkey to first frame {:.1} ms",
-                        started.elapsed().as_secs_f64() * 1000.0
-                    );
+            "menu-window.move-pointer" => {
+                let active = {
+                    let state = self.state.borrow();
+                    state.accepts_opening(request.arg(0)) && !state.closing
+                };
+                if active {
+                    self.move_pointer(request.arg(1));
                 }
             }
-            "menu-window.move-pointer" => self.move_pointer(request.arg(0)),
             "menu-window.finalize-interaction" => {
-                let kind = request.str_arg(0).to_string();
+                let kind = request.str_arg(1);
+                let active = {
+                    let state = self.state.borrow();
+                    state.accepts_opening(request.arg(0))
+                        && (!state.closing || kind == "closeMenu")
+                };
+                if !active {
+                    return Some(Ok(Value::Null));
+                }
                 let path: Vec<usize> = request
-                    .arg(1)
+                    .arg(2)
                     .as_array()
                     .map(|a| {
                         a.iter()
@@ -868,9 +1026,14 @@ impl App {
                             .collect()
                     })
                     .unwrap_or_default();
-                self.on_interaction(&kind, &path);
+                self.on_interaction(kind, &path);
             }
-            "menu-window.show-settings" => self.show_settings(),
+            "menu-window.show-settings" => {
+                let active = self.state.borrow().accepts_opening(request.arg(0));
+                if active {
+                    self.show_settings();
+                }
+            }
             _ => return None,
         }
         Some(Ok(Value::Null))
@@ -885,7 +1048,7 @@ impl App {
             return;
         }
         let keep_focus = self.general.borrow().keep_input_focus;
-        let menu = match MenuWindow::create(Some(menu_wndproc), keep_focus) {
+        let menu = match MenuWindow::create(Some(menu_wndproc), keep_focus, self.next_window_id()) {
             Ok(m) => Rc::new(m),
             Err(e) => {
                 log!("failed to create the menu window: {e}");
@@ -899,7 +1062,7 @@ impl App {
         let hwnd = menu.hwnd;
         self.with_environment(move |this, environment| {
             let menu_for_callback = menu.clone();
-            let result = webview::create_controller(environment, menu.hwnd, move |controller| {
+            let result = webview::create_controller(environment, menu.hwnd, true, move |controller| {
                 let Some(app) = app() else { return };
                 let menu = menu_for_callback;
                 // The window may have been discarded in the meantime.
@@ -938,13 +1101,16 @@ impl App {
                         return;
                     }
                 };
-                app.attach_page(&webview, Page::Menu, hwnd);
-                if let Some(environment) = app.environment.borrow().clone() {
+                app.attach_page(&webview, PageTarget { page: Page::Menu, id: menu.id }, hwnd);
+                let environment = app.environment.borrow().clone();
+                if let Some(environment) = environment {
                     app.attach_icons(&webview, environment);
                 }
+                let zoom_factor = app.general.borrow().zoom_factor;
+                webview::fit_to_window(&controller, hwnd);
                 unsafe {
                     let _ = controller.SetIsVisible(false);
-                    let _ = controller.SetZoomFactor(app.general.borrow().zoom_factor);
+                    let _ = controller.SetZoomFactor(zoom_factor);
                     let _ = webview.Navigate(&HSTRING::from(webview::app_url("menu/index.html")));
                 }
                 *menu.controller.borrow_mut() = Some(controller);
@@ -980,7 +1146,11 @@ impl App {
         }
         let menu = self.take_menu_window();
         self.menu_ready.set(false);
-        self.suspended.set(false);
+        {
+            let mut state = self.state.borrow_mut();
+            state.opening = None;
+            state.close_deadline = None;
+        }
         if let Some(menu) = menu {
             menu.destroy();
         }
@@ -1017,32 +1187,24 @@ impl App {
     }
 
     fn resume_menu(&self) {
-        if !self.suspended.replace(false) {
-            return;
-        }
-        if let Some(menu) = self.menu() {
-            menu.resume();
-            if !menu.visible.get() {
-                unsafe {
-                    SetTimer(
-                        Some(self.host.get()),
-                        TIMER_MENU_IDLE,
-                        MENU_IDLE_DELAY_MS,
-                        None,
-                    );
-                }
+        if let Some(menu) = self.menu()
+            && menu.resume()
+            && !menu.visible.get()
+        {
+            unsafe {
+                SetTimer(
+                    Some(self.host.get()),
+                    TIMER_MENU_IDLE,
+                    MENU_IDLE_DELAY_MS,
+                    None,
+                );
             }
         }
     }
 
     fn suspend_menu_if_idle(&self) {
-        let Some(menu) = self.menu() else { return };
-        if menu.visible.get() || self.settings_window.borrow().is_some() || self.suspended.get() {
-            return;
-        }
-        if menu.suspend() {
-            self.suspended.set(true);
-            shell::trim_working_set();
+        if self.menu_ready.get() && let Some(menu) = self.menu() {
+            menu.suspend();
         }
     }
 
@@ -1108,16 +1270,13 @@ impl App {
         // Capture foreground window & pointer first so trigger conditions can match them.
         // For "re-open", keep the previously captured foreground app/title and refresh only
         // the pointer coordinates so conditional menus still match without flicker.
+        let pointer = Placement::pointer();
         let (captured_prev, captured_placeholders, captured_pointer) = if !visible {
             let mut previous = unsafe { GetForegroundWindow() };
             if previous == self.host.get() || previous == menu_window.hwnd {
                 previous = HWND::default();
             }
             let (app_name, window_name) = shell::window_app_and_title(previous);
-            let mut pointer = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pointer);
-            }
             let placeholders = Placeholders {
                 app_name,
                 window_name,
@@ -1126,10 +1285,6 @@ impl App {
             };
             (Some(previous), placeholders, Some(pointer))
         } else if refresh_pointer_only {
-            let mut pointer = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pointer);
-            }
             let mut placeholders = self.state.borrow().placeholders.clone();
             placeholders.pointer_x = pointer.x;
             placeholders.pointer_y = pointer.y;
@@ -1172,7 +1327,7 @@ impl App {
             state.opening_pointer = captured_pointer;
         }
 
-        let placement = Placement::at_pointer();
+        let placement = Placement::at(pointer);
         // Position and fit the window BEFORE posting show-menu so monitor/DPI transitions
         // render with the right viewport bounds on the very first frame.
         menu_window.prepare_bounds(&placement);
@@ -1189,18 +1344,22 @@ impl App {
             "hoverMode": menu.hover_mode,
             "systemIconsChanged": false,
         });
-        let info = {
-            let state = self.state.borrow();
-            json!({
-                "appName": state.placeholders.app_name,
-                "windowName": state.placeholders.window_name,
-                "windowPosition": { "x": placement.work_area.left, "y": placement.work_area.top },
-            })
+        let Some(webview) = menu_window.webview.borrow().clone() else { return };
+        // Serialize the typed tree directly instead of first allocating an intermediate Value tree.
+        let opening = self.next_menu_opening.get();
+        let message = match ipc::event("menu-window.show-menu", (&menu.root, options, opening)) {
+            Ok(message) => message,
+            Err(e) => {
+                log!("failed to serialize menu-window.show-menu: {e}");
+                return;
+            }
         };
-        let root = serde_json::to_value(&menu.root).unwrap_or_default();
 
         {
             let mut state = self.state.borrow_mut();
+            self.next_menu_opening.set(opening.wrapping_add(1));
+            state.opening = Some(opening);
+            state.close_deadline = None;
             state.last_menu = Some(menu);
             state.placement = Some(placement);
             state.restore_focus = true;
@@ -1209,16 +1368,12 @@ impl App {
             state.closing = false;
         }
 
-        self.post_event(
-            Page::Menu,
-            "menu-window.show-menu",
-            vec![root, options, info],
-        );
+        webview::post_json(&webview, &message);
         unsafe {
             let _ = KillTimer(Some(self.host.get()), TIMER_MENU_HIDE);
             let _ = KillTimer(Some(self.host.get()), TIMER_MENU_IDLE);
         }
-        menu_window.show(&placement, general.keep_input_focus);
+        menu_window.show(general.keep_input_focus);
     }
 
     fn choose_menu(
@@ -1228,45 +1383,22 @@ impl App {
         context: &Placeholders,
     ) -> Option<Menu> {
         let menus = self.menus.borrow();
-        let candidates: Vec<&Menu> = match request {
-            ShowRequest::Index(index) => return menus.menus.get(*index).cloned(),
+        match request {
+            ShowRequest::Index(index) => menus.menus.get(*index),
             ShowRequest::Name(name) => menus
                 .menus
                 .iter()
-                .filter(|m| m.root.name() == name)
-                .collect(),
+                .find(|m| m.root.name() == name),
             ShowRequest::Trigger(trigger) => {
-                let matching: Vec<(&Menu, usize)> = menus
-                    .menus
-                    .iter()
-                    .filter(|m| hotkey::same_shortcut(&m.shortcut, trigger))
-                    .filter_map(|m| score_menu_conditions(m, context).map(|score| (m, score)))
-                    .collect();
-                let best_score = matching.iter().map(|(_, s)| *s).max()?;
-                matching
-                    .into_iter()
-                    .filter(|(_, s)| *s == best_score)
-                    .map(|(m, _)| m)
-                    .collect()
+                let cycle_index = if behavior.starts_with("cycle") {
+                    self.state.borrow().menu_indices.get(trigger).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                let index = self.menu_triggers.borrow().choose(trigger, context, cycle_index)?;
+                menus.menus.get(index)
             }
-        };
-        if candidates.is_empty() {
-            return None;
-        }
-        let index = if behavior.starts_with("cycle")
-            && let ShowRequest::Trigger(trigger) = request
-        {
-            self.state
-                .borrow()
-                .menu_indices
-                .get(trigger)
-                .copied()
-                .unwrap_or(0)
-                % candidates.len()
-        } else {
-            0
-        };
-        Some(candidates[index].clone())
+        }.cloned()
     }
 
     /// Asks the renderer to fade out the menu. It reports back with a closeMenu
@@ -1276,39 +1408,47 @@ impl App {
         if !menu.visible.get() {
             return;
         }
-        {
+        let opening = {
             let mut state = self.state.borrow_mut();
+            let Some(opening) = state.opening else { return };
             state.restore_focus = restore_focus;
-            state.closing = true;
-        }
+            opening
+        };
+        let fade = self.general.borrow().fade_out_duration as u32;
+        self.schedule_menu_hide(fade.saturating_add(400));
         self.post_event(
             Page::Menu,
             "menu-window.trigger-interaction",
-            vec![json!("closeMenu")],
+            vec![json!(opening), json!("closeMenu")],
         );
-        let fade = self.general.borrow().fade_out_duration as u32;
+    }
+
+    fn schedule_menu_hide(&self, delay_ms: u32) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.closing = true;
+            state.close_deadline = Some(Instant::now() + Duration::from_millis(delay_ms.into()));
+        }
         unsafe {
-            SetTimer(Some(self.host.get()), TIMER_MENU_HIDE, fade + 400, None);
+            SetTimer(Some(self.host.get()), TIMER_MENU_HIDE, delay_ms, None);
         }
     }
 
     fn on_interaction(&self, kind: &str, path: &[usize]) {
         match kind {
             "closeMenu" => {
-                self.state.borrow_mut().closing = true;
                 let fade = self.general.borrow().fade_out_duration as u32;
-                unsafe {
-                    SetTimer(Some(self.host.get()), TIMER_MENU_HIDE, fade.max(1), None);
-                }
+                self.schedule_menu_hide(fade.max(1));
             }
             "activateMenu" => {
                 if path.is_empty() {
                     self.request_close(true);
                 } else {
+                    let opening = self.state.borrow().opening;
                     self.post_event(
                         Page::Menu,
                         "menu-window.trigger-interaction",
-                        vec![json!("closeSubmenu")],
+                        vec![json!(opening), json!("closeSubmenu")],
                     );
                 }
             }
@@ -1438,9 +1578,19 @@ impl App {
         if !menu.visible.get() {
             return;
         }
+        // A WM_TIMER already in the queue can outlive KillTimer and a newer opening.
+        let deadline = self.state.borrow().close_deadline;
+        let Some(deadline) = deadline else { return };
+        if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            let delay_ms = (remaining.as_millis() + 1).min(u32::MAX as u128) as u32;
+            unsafe { SetTimer(Some(self.host.get()), TIMER_MENU_HIDE, delay_ms, None); }
+            return;
+        }
         let (restore, hotkey, macro_keys, inhibition) = {
             let mut state = self.state.borrow_mut();
             state.closing = false;
+            state.opening = None;
+            state.close_deadline = None;
             (
                 state.restore_focus
                     || state.pending_hotkey.is_some()
@@ -1648,7 +1798,7 @@ impl App {
                         self.notify_failure(&failure);
                     }
                 }
-                WorkerEvent::Reply { page, id, result } => self.reply(page, id, result),
+                WorkerEvent::Reply { target, id, result } => self.reply(target, id, result),
                 WorkerEvent::Icon { id, bytes } => crate::icons::complete(id, bytes),
             }
         }
@@ -1711,6 +1861,14 @@ impl App {
         }
     }
 
+    pub fn defer_for_page(&self, target: PageTarget, task: impl FnOnce(&App) + 'static) {
+        self.defer(move |app| {
+            if app.page_is_current(target) {
+                task(app);
+            }
+        });
+    }
+
     fn run_deferred(&self) {
         let tasks = std::mem::take(&mut *self.deferred.borrow_mut());
         for task in tasks {
@@ -1759,19 +1917,8 @@ impl App {
     /// Called after the settings window was destroyed.
     pub fn on_settings_closed(&self) {
         log!("settings window closed");
-        unsafe {
-            SetTimer(
-                Some(self.host.get()),
-                TIMER_MENU_IDLE,
-                MENU_IDLE_DELAY_MS,
-                None,
-            );
-        }
     }
 
-    pub fn mark_show_started(&self) {
-        self.show_started.set(Some(Instant::now()));
-    }
 }
 
 extern "system" fn host_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1786,8 +1933,6 @@ extern "system" fn host_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 .as_ref()
                 .and_then(|h| h.shortcut_for_id(wparam.0 as i32));
             if let Some(shortcut) = shortcut {
-                log!("hotkey triggered: {shortcut}");
-                app.mark_show_started();
                 app.show_menu(ShowRequest::Trigger(shortcut));
             }
             LRESULT(0)
@@ -1857,8 +2002,14 @@ extern "system" fn menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
     };
     match msg {
         WM_SIZE => {
-            if let Some(menu) = app.menu() {
+            if let Some(menu) = app.menu().filter(|m| m.hwnd == hwnd) {
                 menu.fit();
+            }
+            LRESULT(0)
+        }
+        WM_MOVE => {
+            if let Some(menu) = app.menu().filter(|m| m.hwnd == hwnd) {
+                menu.parent_moved();
             }
             LRESULT(0)
         }
@@ -1885,66 +2036,59 @@ extern "system" fn menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
     }
 }
 
-/// Evaluates a menu's trigger conditions against the active window & pointer.
-/// Returns `None` if any configured condition fails, or `Some(score)` with the count of
-/// matched conditions (higher score = more specific menu wins).
-fn score_menu_conditions(menu: &Menu, context: &Placeholders) -> Option<usize> {
-    let Some(conditions) = menu.conditions.as_ref() else {
-        return Some(0);
-    };
-    let mut score = 0usize;
-    if let Some(app_pattern) = conditions.app_name.as_deref().filter(|s| !s.trim().is_empty()) {
-        if !shell::matches_condition(app_pattern, &context.app_name) {
-            return None;
-        }
-        score += 1;
-    }
-    if let Some(win_pattern) = conditions
-        .window_name
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        if !shell::matches_condition(win_pattern, &context.window_name) {
-            return None;
-        }
-        score += 1;
-    }
-    if let Some(area) = conditions.screen_area.as_ref().filter(|a| !a.is_empty()) {
-        if let Some(x_min) = area.x_min
-            && context.pointer_x < x_min
-        {
-            return None;
-        }
-        if let Some(x_max) = area.x_max
-            && context.pointer_x > x_max
-        {
-            return None;
-        }
-        if let Some(y_min) = area.y_min
-            && context.pointer_y < y_min
-        {
-            return None;
-        }
-        if let Some(y_max) = area.y_max
-            && context.pointer_y > y_max
-        {
-            return None;
-        }
-        score += 1;
-    }
-    Some(score)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Suspends a web view (used by the menu window while hidden).
-pub fn try_suspend(webview: &ICoreWebView2) -> bool {
-    match webview.cast::<ICoreWebView2_3>() {
-        Ok(webview3) => {
-            let handler = TrySuspendCompletedHandler::create(Box::new(|result, suspended| {
-                log!("menu web view suspended: {} ({result:?})", suspended);
-                Ok(())
-            }));
-            unsafe { webview3.TrySuspend(&handler).is_ok() }
-        }
-        Err(_) => false,
+    #[test]
+    fn menu_opening_rejects_events_from_before_reopen_and_after_close() {
+        let mut state = MenuState { opening: Some(1), ..MenuState::default() };
+        assert!(state.accepts_opening(&json!(1)));
+        state.opening = Some(2);
+        assert!(!state.accepts_opening(&json!(1)));
+        assert!(state.accepts_opening(&json!(2)));
+        state.opening = None;
+        assert!(!state.accepts_opening(&json!(2)));
+    }
+
+    #[test]
+    fn compiled_triggers_preserve_aliases_specificity_order_and_cycling() {
+        let root = json!({"type": "root", "name": "Menu", "children": []});
+        let settings = MenuSettings::from_value(&json!({ "menus": [
+            {"shortcut": "Control+K", "root": root},
+            {"shortcut": "Ctrl+K", "root": root, "conditions": {"appName": "/^code\\.exe$/i"}},
+            {"shortcut": "Ctrl+K", "root": root, "conditions": {"windowName": "Workspace"}},
+            {"shortcut": "Ctrl+K", "root": root, "conditions": {"appName": "Code", "screenArea": {"xMax": -1}}}
+        ] })).unwrap();
+        let triggers = MenuTriggers::compile(&settings);
+        let mut context = Placeholders {
+            app_name: "CODE.EXE".into(),
+            window_name: "Project Workspace".into(),
+            ..Placeholders::default()
+        };
+        assert_eq!(triggers.choose("Control+K", &context, 0), Some(1));
+        assert_eq!(triggers.choose("Ctrl+K", &context, 1), Some(2));
+        assert_eq!(triggers.choose("Ctrl+K", &context, 2), Some(1));
+        assert_eq!(triggers.choose("Ctrl+X", &context, 1), None);
+        context.pointer_x = -1;
+        assert_eq!(triggers.choose("Ctrl+K", &context, 1), Some(3));
+        assert_eq!(triggers.choose("Ctrl+K", &Placeholders::default(), 0), Some(0));
+    }
+
+    #[test]
+    fn layout_sensitive_triggers_do_not_cache_a_virtual_key() {
+        let root = json!({"type": "root", "name": "Menu", "children": []});
+        let settings = MenuSettings::from_value(&json!({ "menus": [
+            {"shortcut": "Ctrl+F10", "root": root},
+            {"shortcut": "Ctrl+/", "root": root},
+            {"shortcut": "Ctrl+é", "root": root},
+            {"shortcut": "Ctrl+Plus", "root": root},
+            {"shortcut": "Ctrl++", "root": root}
+        ] })).unwrap();
+        let triggers = MenuTriggers::compile(&settings);
+        assert_eq!(triggers.keys.len(), 1);
+        assert_eq!(triggers.layout_menus.len(), 4);
+        assert_eq!(triggers.choose("Ctrl+é", &Placeholders::default(), 0), Some(2));
+        assert_eq!(triggers.choose("Ctrl+F10", &Placeholders::default(), 0), Some(0));
     }
 }

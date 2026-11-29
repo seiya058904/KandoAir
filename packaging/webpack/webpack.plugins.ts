@@ -9,7 +9,7 @@
 // SPDX-FileCopyrightText: KandoAir contributors
 // SPDX-License-Identifier: MIT
 
-import { NormalModuleReplacementPlugin, DefinePlugin } from 'webpack';
+import { DefinePlugin } from 'webpack';
 import CopyPlugin from 'copy-webpack-plugin';
 import JSON5 from 'json5';
 import fs from 'fs';
@@ -24,13 +24,6 @@ const cLocales = fs
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const plugins: any[] = [
-  // WebView2 only needs SimpleIcons.woff2. Redirect all legacy font formats and the
-  // unused SimpleIcons-Fit variants so webpack does not emit ~6.4 MB of dead fonts.
-  new NormalModuleReplacementPlugin(
-    /SimpleIcons(?:-Fit)?\.(otf|ttf|eot|woff)$|SimpleIcons-Fit\.woff2$/,
-    'SimpleIcons.woff2'
-  ),
-
   // KandoAir only runs on Windows.
   new DefinePlugin({
     cIsMac: false,
@@ -43,6 +36,25 @@ export const plugins: any[] = [
   // Each theme's theme.json5 is converted to JSON so that the native host can read it.
   new CopyPlugin({
     patterns: [
+      // Both pages use the same glyph selectors. Ship one stylesheet and the WOFF2
+      // already used by WebView2, keeping the complete set of icon names.
+      {
+        from: 'simple-icons.min.css',
+        to: 'assets/simple-icons/simple-icons.css',
+        context: 'node_modules/simple-icons-font/font/',
+        transform: (content: Buffer) =>
+          content
+            .toString()
+            .replace(
+              /src:[^}]*?url\(SimpleIcons(?:-Fit)?\.woff2\)[^}]*/g,
+              'src:url(SimpleIcons.woff2) format("woff2")'
+            ),
+      },
+      {
+        from: 'SimpleIcons.woff2',
+        to: 'assets/simple-icons/SimpleIcons.woff2',
+        context: 'node_modules/simple-icons-font/font/',
+      },
       { from: 'icon-themes', to: 'assets/icon-themes', context: 'assets/' },
       {
         from: 'menu-themes',

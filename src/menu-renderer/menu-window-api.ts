@@ -34,20 +34,12 @@ export const MENU_WINDOW_API = {
   },
 
   /**
-   * This is called once the first frame of a newly shown menu has been rendered. The host
-   * uses this to measure the latency between the shortcut and the visible menu.
-   */
-  menuShown: () => {
-    hostBridge.send('menu-window.shown');
-  },
-
-  /**
    * This can be used to warp the mouse pointer to a different position.
    *
    * @param dist The distance to move the mouse pointer.
    */
-  movePointer: (dist: Vec2) => {
-    hostBridge.send('menu-window.move-pointer', dist);
+  movePointer: (opening: number, dist: Vec2) => {
+    hostBridge.send('menu-window.move-pointer', opening, dist);
   },
 
   /**
@@ -55,9 +47,11 @@ export const MENU_WINDOW_API = {
    *
    * @param callback This callback will be called when a new menu should be shown.
    */
-  onShowMenu: (func: (root: RootMenuItem, menuOptions: ShowMenuOptions) => void) => {
-    hostBridge.on('menu-window.show-menu', (root, menuOptions) =>
-      func(root, menuOptions)
+  onShowMenu: (
+    func: (root: RootMenuItem, menuOptions: ShowMenuOptions, opening: number) => void
+  ) => {
+    hostBridge.on('menu-window.show-menu', (root, menuOptions, opening) =>
+      func(root, menuOptions, opening)
     );
   },
 
@@ -71,10 +65,13 @@ export const MENU_WINDOW_API = {
    */
   onTriggerInteraction: (
     func: (
+      opening: number,
       type: MenuInteractionType.eCloseMenu | MenuInteractionType.eCloseSubmenu
     ) => void
   ) => {
-    hostBridge.on('menu-window.trigger-interaction', (type) => func(type));
+    hostBridge.on('menu-window.trigger-interaction', (opening, type) =>
+      func(opening, type)
+    );
   },
 
   /**
@@ -90,17 +87,25 @@ export const MENU_WINDOW_API = {
    * @param source The source used to make the selection.
    */
   finalizeInteraction: (
+    opening: number,
     type: MenuInteractionType,
     path: number[],
     time: number,
     source: SelectionSource
   ) => {
-    hostBridge.send('menu-window.finalize-interaction', type, path, time, source);
+    hostBridge.send(
+      'menu-window.finalize-interaction',
+      opening,
+      type,
+      path,
+      time,
+      source
+    );
   },
 
   /** This will be called by the render process to show the settings window. */
-  showSettings: () => {
-    hostBridge.send('menu-window.show-settings');
+  showSettings: (opening: number) => {
+    hostBridge.send('menu-window.show-settings', opening);
   },
 
   /**

@@ -4,10 +4,12 @@
 //! The menu window: a transparent, top-most popup which covers the work area of the
 //! monitor under the pointer. It hosts the menu web view, which stays loaded while the
 //! window is hidden so that menus can be shown instantly. While hidden for a while, the
-//! web view is trimmed and suspended.
+//! WebView2 can suspend the hidden renderer and reduce its resource use.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
+use webview2_com::TrySuspendCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -34,11 +36,17 @@ pub struct Placement {
 }
 
 impl Placement {
-    /// Computes the placement for the monitor under the mouse pointer.
-    pub fn at_pointer() -> Placement {
+    pub fn pointer() -> POINT {
+        let mut pointer = POINT::default();
         unsafe {
-            let mut pointer = POINT::default();
             let _ = GetCursorPos(&mut pointer);
+        }
+        pointer
+    }
+
+    /// Computes the placement for the monitor under the mouse pointer.
+    pub fn at(pointer: POINT) -> Placement {
+        unsafe {
             let monitor = MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -74,7 +82,42 @@ impl Placement {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Suspension {
+    #[default]
+    Awake,
+    Pending { wake_requested: bool },
+    Suspended,
+}
+
+impl Suspension {
+    fn request_wake(&mut self) -> bool {
+        match *self {
+            Self::Awake | Self::Pending { wake_requested: true } => false,
+            Self::Pending { wake_requested: false } => {
+                *self = Self::Pending { wake_requested: true };
+                true
+            }
+            Self::Suspended => {
+                *self = Self::Awake;
+                true
+            }
+        }
+    }
+
+    fn complete(&mut self, suspended: bool) -> bool {
+        let wake_requested = matches!(*self, Self::Pending { wake_requested: true });
+        *self = if suspended && !wake_requested {
+            Self::Suspended
+        } else {
+            Self::Awake
+        };
+        suspended && wake_requested
+    }
+}
+
 pub struct MenuWindow {
+    pub id: u64,
     pub hwnd: HWND,
     pub controller: RefCell<Option<ICoreWebView2Controller>>,
     pub webview: RefCell<Option<ICoreWebView2>>,
@@ -82,6 +125,7 @@ pub struct MenuWindow {
     pub visible: Cell<bool>,
     /// The window which was in the foreground when the menu was opened.
     pub previous_foreground: Cell<HWND>,
+    suspension: Cell<Suspension>,
     /// Last applied work area and DPI scale bits so repeated opens on the same monitor avoid
     /// redundant resizes while still adapting to DPI changes.
     last_geometry: Cell<Option<(RECT, u64)>>,
@@ -99,7 +143,7 @@ fn extended_style(keep_input_focus: bool) -> WINDOW_EX_STYLE {
 
 impl MenuWindow {
     /// Creates the (hidden) menu window.
-    pub fn create(wndproc: WNDPROC, keep_input_focus: bool) -> windows::core::Result<MenuWindow> {
+    pub fn create(wndproc: WNDPROC, keep_input_focus: bool, id: u64) -> windows::core::Result<MenuWindow> {
         unsafe {
             let instance = GetModuleHandleW(None)?;
             let class = WNDCLASSEXW {
@@ -128,11 +172,13 @@ impl MenuWindow {
             )?;
 
             Ok(MenuWindow {
+                id,
                 hwnd,
                 controller: RefCell::new(None),
                 webview: RefCell::new(None),
                 visible: Cell::new(false),
                 previous_foreground: Cell::new(HWND::default()),
+                suspension: Cell::new(Suspension::Awake),
                 last_geometry: Cell::new(None),
             })
         }
@@ -140,6 +186,11 @@ impl MenuWindow {
 
     fn controller(&self) -> Option<ICoreWebView2Controller> {
         self.controller.borrow().clone()
+    }
+
+    fn webview3(&self) -> Option<ICoreWebView2_3> {
+        let webview = self.webview.borrow().clone()?;
+        webview.cast().ok()
     }
 
     /// Resizes the web view to the window.
@@ -164,9 +215,8 @@ impl MenuWindow {
         if same {
             return;
         }
-        self.last_geometry.set(Some((wa, scale_bits)));
-        unsafe {
-            let _ = SetWindowPos(
+        let positioned = unsafe {
+            SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
                 wa.left,
@@ -174,18 +224,25 @@ impl MenuWindow {
                 wa.right - wa.left,
                 wa.bottom - wa.top,
                 SWP_NOACTIVATE,
-            );
+            )
+        };
+        if positioned.is_ok() {
+            self.last_geometry.set(Some((wa, scale_bits)));
         }
+    }
+
+    pub fn parent_moved(&self) {
         if let Some(controller) = self.controller() {
-            webview::fit_to_window(&controller, self.hwnd);
+            unsafe {
+                let _ = controller.NotifyParentWindowPositionChanged();
+            }
         }
     }
 
     /// Moves the window over the work area, makes the web view visible and activates the
     /// window. The show-menu message should be posted to the page right before.
-    pub fn show(&self, placement: &Placement, keep_input_focus: bool) {
+    pub fn show(&self, keep_input_focus: bool) {
         self.visible.set(true);
-        self.prepare_bounds(placement);
         let controller = self.controller();
         unsafe {
             let _ = SetWindowPos(
@@ -244,42 +301,50 @@ impl MenuWindow {
         }
     }
 
-    fn set_memory_level(&self, low: bool) {
-        if let Some(webview) = self.webview.borrow().clone()
-            && let Ok(webview19) = webview.cast::<ICoreWebView2_19>()
-        {
-            let level = if low {
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-            } else {
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-            };
-            unsafe {
-                if let Err(e) = webview19.SetMemoryUsageTargetLevel(level) {
-                    log!("SetMemoryUsageTargetLevel failed: {e}");
-                }
+    /// Requests suspension and waits for WebView2 to confirm that it accepted it.
+    pub fn suspend(self: &Rc<Self>) {
+        if self.visible.get() || self.suspension.get() != Suspension::Awake {
+            return;
+        }
+        let Some(webview) = self.webview3() else { return };
+        let menu = Rc::downgrade(self);
+        let handler = TrySuspendCompletedHandler::create(Box::new(move |result, suspended| {
+            let suspended = result.is_ok() && suspended;
+            let Some(menu) = menu.upgrade() else { return Ok(()) };
+            let mut state = menu.suspension.get();
+            let resume_again = state.complete(suspended);
+            menu.suspension.set(state);
+            log!("menu web view suspended: {suspended} ({result:?})");
+            // A wake during TrySuspend may reach WebView2 before suspension takes effect.
+            if resume_again && let Some(webview) = menu.webview3() {
+                Self::resume_webview(&webview);
             }
+            Ok(())
+        }));
+        self.suspension.set(Suspension::Pending { wake_requested: false });
+        if let Err(e) = unsafe { webview.TrySuspend(&handler) } {
+            self.suspension.set(Suspension::Awake);
+            log!("menu web view suspension failed: {e}");
         }
     }
 
-    /// Trims and suspends the hidden web view. Returns true if a suspension was started.
-    pub fn suspend(&self) -> bool {
-        self.set_memory_level(true);
-        match self.webview.borrow().clone() {
-            Some(webview) => crate::app::try_suspend(&webview),
-            None => false,
+    fn resume_webview(webview: &ICoreWebView2_3) {
+        if let Err(e) = unsafe { webview.Resume() } {
+            log!("menu web view resume failed: {e}");
         }
     }
 
-    /// Resumes a suspended web view.
-    pub fn resume(&self) {
-        if let Some(webview) = self.webview.borrow().clone()
-            && let Ok(webview3) = webview.cast::<ICoreWebView2_3>()
-        {
-            unsafe {
-                let _ = webview3.Resume();
-            }
+    /// Resumes a suspended or suspending web view. Returns true if it requested a wake.
+    pub fn resume(&self) -> bool {
+        let mut state = self.suspension.get();
+        if !state.request_wake() {
+            return false;
         }
-        self.set_memory_level(false);
+        self.suspension.set(state);
+        if let Some(webview) = self.webview3() {
+            Self::resume_webview(&webview);
+        }
+        true
     }
 
     /// Closes the web view and destroys the window.
@@ -294,5 +359,27 @@ impl MenuWindow {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Suspension;
+
+    #[test]
+    fn a_wake_during_suspend_is_reissued_if_webview_accepts_suspend() {
+        let mut state = Suspension::Pending { wake_requested: false };
+        assert!(state.request_wake());
+        assert!(!state.request_wake());
+        assert!(state.complete(true));
+        assert_eq!(state, Suspension::Awake);
+    }
+
+    #[test]
+    fn denied_suspend_leaves_webview_awake() {
+        let mut state = Suspension::Pending { wake_requested: false };
+        assert!(!state.complete(false));
+        assert_eq!(state, Suspension::Awake);
+        assert!(!state.request_wake());
     }
 }

@@ -38,10 +38,13 @@ const cx = classNames.bind(classes);
  * the properties on the right. It also handles global shortcuts for undo and redo, and
  * sets the color scheme of the body element based on the user's settings.
  */
-export default function App() {
+export default function App({
+  sidebarWidths,
+}: {
+  readonly sidebarWidths: SettingsWindowSidebarWidths;
+}) {
   const [settingsWindowColorScheme] = useGeneralSetting('settingsWindowColorScheme');
   const [settingsWindowFlavor] = useGeneralSetting('settingsWindowFlavor');
-  const [sidebarWidths, setSidebarWidths] = React.useState<SettingsWindowSidebarWidths>();
   const backend = useAppState((state) => state.backendInfo);
   const settingsWindowBanner = backend?.settingsWindowBanner;
 
@@ -63,7 +66,7 @@ export default function App() {
   }, []);
 
   // Set the global color scheme to the body element.
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const body = document.body;
 
     if (settingsWindowColorScheme === 'system') {
@@ -82,27 +85,14 @@ export default function App() {
     };
   }, [settingsWindowColorScheme]);
 
-  // Restore the sidebar widths before notifying the main process that the window can be
-  // displayed. This prevents the default widths from flashing briefly during startup.
-  React.useEffect(() => {
-    let active = true;
-
-    void window.settingsAPI
-      .getSidebarWidths()
-      .catch((error) => {
-        console.error('Failed to load settings window sidebar widths:', error);
-        return {};
-      })
-      .then((widths) => {
-        if (active) {
-          setSidebarWidths(widths);
-          window.settingsAPI.settingsWindowReady();
-        }
-      });
-
-    return () => {
-      active = false;
-    };
+  // The first commit already uses the saved widths. Notify the host only once, including
+  // when React repeats effects in development.
+  const readySent = React.useRef(false);
+  React.useLayoutEffect(() => {
+    if (!readySent.current) {
+      readySent.current = true;
+      window.settingsAPI.settingsWindowReady();
+    }
   }, []);
 
   const onLeftSidebarWidthChanged = React.useCallback((width: number) => {
@@ -112,10 +102,6 @@ export default function App() {
   const onRightSidebarWidthChanged = React.useCallback((width: number) => {
     window.settingsAPI.setSidebarWidth('right', width);
   }, []);
-
-  if (sidebarWidths === undefined) {
-    return null;
-  }
 
   return (
     <>

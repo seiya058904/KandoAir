@@ -21,6 +21,12 @@ pub const APP_HOST: &str = "app.kandoair.example";
 pub const USER_HOST: &str = "user.kandoair.example";
 /// The virtual host whose requests are answered by the host (generated app icons).
 pub const SYS_HOST: &str = "sys.kandoair.example";
+const TRANSPARENT: COREWEBVIEW2_COLOR = COREWEBVIEW2_COLOR {
+    A: 0,
+    R: 0,
+    G: 0,
+    B: 0,
+};
 
 /// Creates the WebView2 environment. The `done` callback is invoked on the UI thread.
 pub fn create_environment(
@@ -56,6 +62,7 @@ pub fn create_environment(
 pub fn create_controller(
     environment: &ICoreWebView2Environment,
     hwnd: HWND,
+    transparent: bool,
     done: impl FnOnce(windows::core::Result<ICoreWebView2Controller>) + 'static,
 ) -> windows::core::Result<()> {
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
@@ -65,7 +72,19 @@ pub fn create_controller(
         },
     ));
 
-    unsafe { environment.CreateCoreWebView2Controller(hwnd, &handler) }
+    unsafe {
+        // Set transparency before the first compositor surface is created. Older
+        // runtimes fall back to the setting applied after controller creation.
+        if transparent
+            && let Ok(environment10) = environment.cast::<ICoreWebView2Environment10>()
+            && let Ok(options) = environment10.CreateCoreWebView2ControllerOptions()
+            && let Ok(options3) = options.cast::<ICoreWebView2ControllerOptions3>()
+            && options3.SetDefaultBackgroundColor(TRANSPARENT).is_ok()
+        {
+            return environment10.CreateCoreWebView2ControllerWithOptions(hwnd, &options, &handler);
+        }
+        environment.CreateCoreWebView2Controller(hwnd, &handler)
+    }
 }
 
 /// Options for [`configure`].
@@ -117,12 +136,7 @@ pub fn configure(
 
         if options.transparent {
             let controller2 = controller.cast::<ICoreWebView2Controller2>()?;
-            controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
-                A: 0,
-                R: 0,
-                G: 0,
-                B: 0,
-            })?;
+            controller2.SetDefaultBackgroundColor(TRANSPARENT)?;
         }
 
         let webview3 = webview.cast::<ICoreWebView2_3>()?;

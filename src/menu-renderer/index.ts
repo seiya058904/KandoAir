@@ -100,9 +100,12 @@ Promise.all([
     settings
   );
 
+  let activeOpening: number | undefined;
   const showSettings = () => {
-    menu.triggerInteraction(MenuInteractionType.eCloseMenu);
-    window.menuAPI.showSettings();
+    if (activeOpening !== undefined) {
+      window.menuAPI.showSettings(activeOpening);
+      menu.triggerInteraction(MenuInteractionType.eCloseMenu);
+    }
   };
 
   settingsButton.on('click', () => {
@@ -116,17 +119,17 @@ Promise.all([
     settings
   );
 
-  // Show the menu when the host requests it. Once the first frame of the menu has been
-  // rendered, we report back so that the host can measure the latency.
-  window.menuAPI.onShowMenu(async (root, menuOptions) => {
+  window.menuAPI.onShowMenu((root, menuOptions, opening) => {
+    activeOpening = opening;
     menu.show(root, menuOptions);
     settingsButton.show();
-    requestAnimationFrame(() => requestAnimationFrame(() => window.menuAPI.menuShown()));
   });
 
   // Sometimes, the host may request to close the menu or a submenu.
-  window.menuAPI.onTriggerInteraction((type) => {
-    menu.triggerInteraction(type);
+  window.menuAPI.onTriggerInteraction((opening, type) => {
+    if (opening === activeOpening) {
+      menu.triggerInteraction(type);
+    }
   });
 
   let currentSettings = settings;
@@ -136,11 +139,12 @@ Promise.all([
   menu.on('interaction', (type, path, time, source) => {
     soundTheme.playSound(type);
     if (
-      type === MenuInteractionType.eCloseMenu ||
-      type === MenuInteractionType.eActivateMenu ||
-      type === MenuInteractionType.eSelectButton
+      activeOpening !== undefined &&
+      (type === MenuInteractionType.eCloseMenu ||
+        type === MenuInteractionType.eActivateMenu ||
+        type === MenuInteractionType.eSelectButton)
     ) {
-      window.menuAPI.finalizeInteraction(type, path, time, source);
+      window.menuAPI.finalizeInteraction(activeOpening, type, path, time, source);
     }
 
     if (type === MenuInteractionType.eCloseMenu) {
@@ -178,7 +182,9 @@ Promise.all([
 
   // This is used to warp the mouse pointer to a different position.
   menu.on('move-pointer', (dist) => {
-    window.menuAPI.movePointer(dist);
+    if (activeOpening !== undefined) {
+      window.menuAPI.movePointer(activeOpening, dist);
+    }
   });
 
   // Hide the menu when the user presses escape. Also, open the settings when the user

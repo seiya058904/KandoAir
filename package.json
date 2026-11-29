@@ -1,7 +1,7 @@
 {
   "name": "kandoair",
   "productName": "KandoAir",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A lightweight, Windows-only pie menu based on Kando.",
   "private": true,
   "copyright": "Copyright © 2026 Simon Schneegans and KandoAir contributors",

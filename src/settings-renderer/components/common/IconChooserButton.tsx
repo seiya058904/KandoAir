@@ -59,6 +59,13 @@ type Props = {
 let lastSelectedTheme: string | null = null;
 let lastIconName: string | null = null;
 
+const searchableBuiltInThemes = new Set([
+  'simple-icons',
+  'simple-icons-colored',
+  'material-symbols-rounded',
+  'emoji',
+]);
+
 /**
  * A customizable color button component.
  *
@@ -67,6 +74,7 @@ let lastIconName: string | null = null;
  */
 export default function IconChooserButton(props: Props) {
   const [reloadCount, setReloadCount] = React.useState(0);
+  const [indexesReadyFor, setIndexesReadyFor] = React.useState<number>();
   const [isPopoverOpen, setIsPopoverOpen] = React.useState(false);
   const [filterTerm, setFilterTerm] = React.useState('');
   const searchInputRef = React.useRef<HTMLInputElement>(null);
@@ -101,9 +109,33 @@ export default function IconChooserButton(props: Props) {
   }, []);
 
   const pickerInfo = IconThemeRegistry.getInstance().getIconPickerInfo(theme);
+  const needsIconIndexes = searchableBuiltInThemes.has(theme);
+
+  // Load the search data when a built-in chooser first needs it, including after a
+  // registry reload has replaced the theme objects.
+  React.useEffect(() => {
+    if (!isPopoverOpen || !needsIconIndexes || indexesReadyFor === reloadCount) {
+      return;
+    }
+    let active = true;
+    void import('../../utils/icon-picker-data')
+      .then(({ attachIconPickerData }) => {
+        if (active) {
+          attachIconPickerData();
+          setIndexesReadyFor(reloadCount);
+        }
+      })
+      .catch((error) => console.error('Failed to load icon search data:', error));
+    return () => {
+      active = false;
+    };
+  }, [isPopoverOpen, needsIconIndexes, indexesReadyFor, reloadCount]);
 
   const getPicker = () => {
     if (pickerInfo.type === 'list') {
+      if (needsIconIndexes && indexesReadyFor !== reloadCount) {
+        return null;
+      }
       return (
         <GridIconPicker
           key={`${theme}-${reloadCount}`}

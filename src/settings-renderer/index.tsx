@@ -32,7 +32,6 @@ import {
 import { IconThemeRegistry } from '../common/icon-themes/icon-theme-registry';
 import { ActionTypeRegistry } from '../common/action-type-registry';
 import KeyMapper from '../common/key-mapper';
-import { attachIconPickerData } from './utils/icon-picker-data';
 
 /**
  * This file is the main entry point for Kando's settings renderer process. It is
@@ -54,6 +53,11 @@ Promise.all([
   window.settingsAPI.getAllMenuThemes(),
   window.settingsAPI.getAllSoundThemes(),
   window.settingsAPI.getCurrentMenu(),
+  window.settingsAPI.getSidebarWidths().catch((error) => {
+    console.error('Failed to load settings window sidebar widths:', error);
+    return {};
+  }),
+  IconThemeRegistry.getInstance().init(),
 ]).then(
   async ([
     locales,
@@ -65,6 +69,7 @@ Promise.all([
     menuThemes,
     soundThemes,
     selectedMenu,
+    sidebarWidths,
   ]) => {
     // Initialize i18next with the current locale and the english fallback locale.
     await i18next.init({
@@ -85,15 +90,10 @@ Promise.all([
     // This will be called whenever the icons should be reloaded.
     window.settingsAPI.onReloadIconThemes(async () => {
       await IconThemeRegistry.getInstance().init();
-      attachIconPickerData();
     });
 
     // Initialize the keyboard layout map so shortcut recording works with IMEs.
     KeyMapper.init();
-
-    // Initialize the icon theme registry and attach searchable icon lists.
-    await IconThemeRegistry.getInstance().init();
-    attachIconPickerData();
 
     // Validate State --------------------------------------------------------------------
 
@@ -220,7 +220,7 @@ Promise.all([
     const root = createRoot(document.body);
     root.render(
       <React.StrictMode>
-        <App />
+        <App sidebarWidths={sidebarWidths} />
       </React.StrictMode>
     );
 

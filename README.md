@@ -7,9 +7,9 @@ SPDX-License-Identifier: CC-BY-4.0
 <!-- project:start -->
 # KandoAir
 
-A lightweight, Windows-only pie menu based on Kando 3.0.1. It replaces the Electron runtime with a 1.33 MB native Rust host and the system WebView2, cutting idle memory by ~90% and package size by ~7.6× while keeping the signature radial menu, themes, and settings editor.
+A lightweight, Windows-only pie menu based on Kando 3.0.1. A native Rust Win32 host and the system WebView2 power the radial menu, themes, and settings editor.
 
-**[Download v0.1.0](https://github.com/seiya058904/KandoAir/releases/latest)** · [Source](https://github.com/seiya058904/KandoAir)
+**[Download v0.1.1](https://github.com/seiya058904/KandoAir/releases/latest)** · [Source](https://github.com/seiya058904/KandoAir)
 <!-- project:end -->
 
 <p align="center">
@@ -22,7 +22,7 @@ A lightweight, Windows-only pie menu based on Kando 3.0.1. It replaces the Elect
 
 <h2>🌀 The Pie Menu Without the Electron Tax</h2>
 
-<p><strong>1.33 MB native Rust host. 9–20 MB idle memory. 15–42 ms from hotkey to first frame.</strong></p>
+<p><strong>A 1.36 MiB native Rust host. A suspended tray menu. An isolated settings editor.</strong></p>
 
 <p>Keeps Kando's fluid marking mode, themes, sound effects, and visual menu editor,<br>
 stripped of Electron, background servers, achievements, and cross-platform bloat.</p>
@@ -31,7 +31,7 @@ stripped of Electron, background servers, achievements, and cross-platform bloat
   <a href="https://github.com/seiya058904/KandoAir/releases/latest"><img src="https://img.shields.io/github/v/release/seiya058904/KandoAir?style=flat-square&amp;label=release&amp;color=3B82F6&amp;labelColor=131E33" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-2563EB?style=flat-square&amp;labelColor=131E33" alt="Windows 10 and 11" />
   <img src="https://img.shields.io/badge/Rust-Win32%20%2B%20WebView2-0EA5E9?style=flat-square&amp;labelColor=131E33" alt="Rust Win32 and WebView2" />
-  <img src="https://img.shields.io/badge/package-~25%20MB%20portable-10B981?style=flat-square&amp;labelColor=131E33" alt="25 MB portable package" />
+  <img src="https://img.shields.io/badge/package-~24.4%20MiB%20portable-10B981?style=flat-square&amp;labelColor=131E33" alt="24.4 MiB portable package" />
   <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-64748B?style=flat-square&amp;labelColor=131E33" alt="MIT license" /></a>
 </p>
 
@@ -55,9 +55,7 @@ stripped of Electron, background servers, achievements, and cross-platform bloat
 
 ---
 
-> **No Electron. No Node.js. No 200 MB background footprint.**
->
-> Unzip and run `KandoAir.exe`. When the menu is hidden, KandoAir trims and suspends its WebView2 instance down to **9–20 MB**; when you close Settings, its browser processes exit completely and release their memory.
+> Unzip and run `KandoAir.exe`. The menu's WebView2 can suspend while hidden, including when the isolated Settings window is open. Settings releases its own browser processes on close.
 
 > [!NOTE]
 > KandoAir is an unofficial, Windows-only derivative based on **[Kando 3.0.1](https://github.com/kando-menu/kando)** by Simon Schneegans. It is not affiliated with or endorsed by the Kando project.
@@ -65,25 +63,13 @@ stripped of Electron, background servers, achievements, and cross-platform bloat
 <a id="why-kandoair"></a>
 ## ⚡ Why KandoAir? (vs. Original Kando 3.0.1)
 
-Original Kando ships a full **Electron (Node.js + Chromium)** runtime so it can run across Windows, macOS, and Linux. On Windows, that means carrying ~190 MB of binaries and keeping ~193 MB of RAM resident in the tray even when you are not using the menu — and memory stays elevated after closing Settings.
+Upstream Kando ships **Electron (Node.js + Chromium)** to run across Windows, macOS, and Linux.
 
-**KandoAir** keeps the exact pie-menu experience and replaces the entire Electron backend with a **1.33 MB native Rust Win32 host** driving the **Windows system WebView2**.
+**KandoAir** uses a **native Rust Win32 host** and the **Windows system WebView2** to deliver the same radial-menu interaction on Windows.
 
 ### 📊 Measured Performance & Footprint
 
-Measured on the same Windows 11 machine for the entire process tree (`scripts/measure.ps1`):
-
-| Metric | Kando 3.0.1 (Electron) | KandoAir (Rust + WebView2) | Improvement |
-| :--- | :--- | :--- | :--- |
-| **Download / package size** | ~190 MB | **~25 MB** (`1.33 MB` exe) | **~7.6× smaller** |
-| **Idle in tray (Private Working Set)** | 193 MB | **9–20 MB**¹ | **~90% less RAM** |
-| **Idle in tray (Private Bytes)** | 326 MB | **180–285 MB** | **Up to 45% lower** |
-| **Settings window open (Working Set)** | 475 MB | **~350 MB** | **~125 MB lighter** |
-| **After closing Settings** | 325 MB (stays bloated) | **Back to 9–20 MB within 15 s** | **Full memory release** |
-| **Idle CPU usage** | 0% | **0%** | **Zero background wakeups** |
-| **Hotkey to first rendered frame** | — | **15–42 ms** | **Instant wake from suspend** |
-
-<sub>¹ Measured 30–60 s after hiding the menu; immediately after hiding, it sits around ~80 MB before Windows/WebView2 trims and suspends it.</sub>
+The portable package is about **24.4 MiB unpacked**. The Windows benchmark reports private commit and private resident memory for the process tree, plus the interval from hotkey injection to the first menu pixels captured from the desktop. [Measurements and reproduction steps](docs/performance.md)
 
 ### ✂️ Leaner, Cleaner, Less Bloat
 
@@ -99,7 +85,7 @@ KandoAir deliberately strips away cross-platform layers and non-essential extras
 
 ### 🧭 Which One Should You Choose?
 
-- **Choose KandoAir if** you are on **Windows 10/11**, want a **lightweight, portable, ~25 MB** launcher that sits quietly at **~10–20 MB RAM** in your tray, opens in **15–42 ms**, and doesn't leave hundreds of megabytes of Electron processes running all day.
+- **Choose KandoAir if** you are on **Windows 10/11** and want a portable launcher with global shortcuts, a suspended tray menu, and isolated settings.
 - **Stick with upstream Kando if** you need **macOS/Linux** support, **gamepad/stylus** input, **multi-step chained workflows**, **achievements**, or the **WebSocket API**.
 
 <a id="highlights"></a>
@@ -109,13 +95,13 @@ KandoAir deliberately strips away cross-platform layers and non-essential extras
   <tr>
     <td width="50%" valign="top">
       <h3>🦀 Native Rust Win32 Host</h3>
-      <p><sub>1.33 MB EXECUTABLE · ZERO NODE.JS</sub></p>
+      <p><sub>1.36 MiB EXECUTABLE · ZERO NODE.JS</sub></p>
       <p>Tray icon, global hotkeys, window detection, icon extraction, and action execution all run in pure Rust on Win32 APIs — no Electron main process, no Node.js runtime.</p>
     </td>
     <td width="50%" valign="top">
       <h3>💤 Suspend-on-Hide &amp; Isolated Settings</h3>
-      <p><sub>9–20 MB IDLE · FULL RELEASE ON CLOSE</sub></p>
-      <p>When hidden, the menu WebView2 is trimmed and suspended, waking in 15–42 ms on hotkey. Settings runs in its own WebView2 process group that exits completely when closed.</p>
+      <p><sub>HIDDEN MENU SUSPENDS · SETTINGS PROCESSES EXIT ON CLOSE</sub></p>
+      <p>The hidden menu suspends after an idle delay and wakes on demand. Settings runs in its own WebView2 process group.</p>
     </td>
   </tr>
   <tr>
@@ -167,10 +153,10 @@ KandoAir deliberately strips away cross-platform layers and non-essential extras
 
 **[Get the latest release →](https://github.com/seiya058904/KandoAir/releases/latest)**
 
-| Current release · v0.1.0 | Download |
+| Current release · v0.1.1 | Download |
 | :--- | :--- |
-| **Windows x64 portable archive** | [KandoAir-v0.1.0-win-x64.zip](https://github.com/seiya058904/KandoAir/releases/download/v0.1.0/KandoAir-v0.1.0-win-x64.zip) |
-| **File integrity** | [SHA256SUMS.txt](https://github.com/seiya058904/KandoAir/releases/download/v0.1.0/SHA256SUMS.txt) |
+| **Windows x64 portable archive** | [KandoAir-v0.1.1-win-x64.zip](https://github.com/seiya058904/KandoAir/releases/download/v0.1.1/KandoAir-v0.1.1-win-x64.zip) |
+| **File integrity** | [SHA256SUMS.txt](https://github.com/seiya058904/KandoAir/releases/download/v0.1.1/SHA256SUMS.txt) |
 
 ### Requirements
 
@@ -179,7 +165,7 @@ KandoAir deliberately strips away cross-platform layers and non-essential extras
 
 ### Quick Start
 
-1. Download and extract `KandoAir-v0.1.0-win-x64.zip` into any folder, then run `KandoAir.exe`.
+1. Download and extract `KandoAir-v0.1.1-win-x64.zip` into any folder, then run `KandoAir.exe`.
 2. Press <kbd>Ctrl</kbd>+<kbd>Space</kbd> (or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> if a CJK IME uses <kbd>Ctrl</kbd>+<kbd>Space</kbd>) to open the example pie menu.
 3. Right-click the tray icon to open **Settings**, pause shortcuts, or quit.
 
@@ -189,7 +175,7 @@ KandoAir deliberately strips away cross-platform layers and non-essential extras
 `KandoAir.exe` is **not code-signed**, so Windows SmartScreen may show a prompt on first launch. Download from the official release page and verify the archive against `SHA256SUMS.txt`:
 
 ```powershell
-Get-FileHash .\KandoAir-v0.1.0-win-x64.zip -Algorithm SHA256
+Get-FileHash .\KandoAir-v0.1.1-win-x64.zip -Algorithm SHA256
 ```
 
 </details>
@@ -214,7 +200,7 @@ Get-FileHash .\KandoAir-v0.1.0-win-x64.zip -Algorithm SHA256
 
 - **Single-threaded Win32 UI loop + worker threads**: `host/` (`windows` + `webview2-com`, no async runtime) manages the tray icon, global hotkeys, and window lifecycle on one message loop, offloading blocking work to worker threads.
 - **Virtual hosts (no local HTTP server)**: the frontend is served directly from `app.kandoair.example` (`resources/web`), `user.kandoair.example` (config dir), and `sys.kandoair.example` (system/app icons and local images).
-- **Aggressive idle trimming**: hiding the menu suspends its WebView2 instance so idle RAM drops to **9–20 MB**; opening Settings spawns an isolated WebView2 process tree that exits completely when the window closes.
+- **Independent WebView2 lifetimes** let the hidden menu suspend while Settings is open, and let Settings release its browser processes on close.
 
 <details>
 <summary><strong>⚙️ Build from source &amp; run checks</strong></summary>
@@ -245,7 +231,9 @@ cargo run --manifest-path host/Cargo.toml -- --config-dir "$env:TEMP\kandoair-de
 npm run lint; npm run tscheck; npm test
 cargo test --manifest-path host/Cargo.toml
 cargo clippy --manifest-path host/Cargo.toml --all-targets -- -D warnings
-./scripts/measure.ps1 -Name KandoAir -Seconds 60   # memory and CPU of the process tree
+./scripts/measure.ps1 -Name KandoAir -Seconds 60
+./scripts/benchmark-tree.ps1 -ExePath ./dist/KandoAir/KandoAir.exe -SettingsCycles 3
+./scripts/benchmark-menu.ps1 -ExePath ./dist/KandoAir/KandoAir.exe
 ```
 
 </details>

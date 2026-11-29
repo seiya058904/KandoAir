@@ -84,18 +84,7 @@ export class PointerInput extends InputMethod {
   /** The interactive radius of the currently selected item. */
   private centerRadius = 0;
 
-  /**
-   * If set to a value greater than 0, this will be decremented by 1 every time the the
-   * mouse moves and the corresponding event is ignored. See the documentation of the
-   * ignoreNextMotionEvents() method for more information.
-   */
-  private ignoreMotionEvents = 0;
-
-  /**
-   * Motion events come in very frequently. To avoid performance issues, we throttle them
-   * to the screen refresh rate.
-   */
-  private throttledMotionEvent: boolean = false;
+  private active = false;
 
   /** Creates a new PointerInput instance. */
   constructor() {
@@ -124,19 +113,19 @@ export class PointerInput extends InputMethod {
     this.centerRadius = radius;
   }
 
-  /**
-   * On some wayland compositors (for instance KWin), one or two initial mouse motion
-   * events are sent containing wrong coordinates. They seem to be the coordinates of the
-   * last mouse motion event over any XWayland surface before Kando's window was opened.
-   * We simply ignore these events. This code is currently used on all platforms but I
-   * think it's not an issue.
-   */
+  /** Starts accepting input for a newly shown menu. */
   public onShowMenu(deferTurboMode: boolean) {
-    // KandoAir is Windows-only; Wayland/KWin's stale-motion workaround is not needed
-    // and would drop the first two mousemove frames (~16-33 ms of input latency).
-    this.ignoreMotionEvents = 0;
+    this.active = true;
     this.buttonState = ButtonState.eReleased;
     this.deferredTurboMode = deferTurboMode;
+  }
+
+  /** Cancels the current gesture and ignores input until the next opening. */
+  public onHideMenu() {
+    this.active = false;
+    this.gestureDetector.reset();
+    this.clickPosition = null;
+    this.buttonState = ButtonState.eReleased;
   }
 
   /*
@@ -148,34 +137,14 @@ export class PointerInput extends InputMethod {
     event.preventDefault();
     event.stopPropagation();
 
-    // Ignore mouse motion events if requested.
-    if (this.ignoreMotionEvents > 0) {
-      this.ignoreMotionEvents--;
+    if (!this.active) {
       return;
     }
 
-    // Throttle mouse motion events to avoid performance issues.
-    if (this.throttledMotionEvent) {
-      return;
-    }
-    this.throttledMotionEvent = true;
-    requestAnimationFrame(() => {
-      this.throttledMotionEvent = false;
-    });
-
-    // If the mouse moved too much, the current mousedown - mouseup event is not
-    // considered to be a click anymore. Instead, we are in marking mode.
-    const inClickZone =
-      this.clickPosition &&
-      math.getDistance(this.pointerPosition, this.clickPosition) < this.dragThreshold;
-
-    let newButtonState = this.buttonState;
-
-    if (this.buttonState === ButtonState.eClicked && !inClickZone) {
-      newButtonState = this.enableMarkingMode
-        ? ButtonState.eDragged
-        : ButtonState.eReleased;
-    }
+    // Chromium already aligns continuous pointer moves to frames and dispatches pending
+    // moves before discrete input. Process all delivered moves in that order.
+    const position = { x: event.clientX, y: event.clientY };
+    let newButtonState = this.buttonStateAt(position);
 
     // We check if the turbo mode should be activated. This is the case if any key is
     // pressed and the mouse is moved more than this.dragThreshold since the last keydown
@@ -195,8 +164,7 @@ export class PointerInput extends InputMethod {
         event.altKey
       ) {
         shouldEnterTurboMode =
-          math.getDistance(this.pointerPosition, this.keydownPosition) >
-          this.dragThreshold;
+          math.getDistance(position, this.keydownPosition) > this.dragThreshold;
       }
     }
 
@@ -206,7 +174,7 @@ export class PointerInput extends InputMethod {
 
     // Store the absolute mouse position, as well as the mouse position, distance, and
     // angle relative to the currently selected item.
-    this.update(event, this.centerPosition, newButtonState);
+    this.update(position, this.centerPosition, newButtonState);
 
     // This can potentially lead to a selection event.
     if (this.buttonState === ButtonState.eDragged) {
@@ -222,6 +190,10 @@ export class PointerInput extends InputMethod {
   public onPointerDownEvent(event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
+
+    if (!this.active) {
+      return;
+    }
 
     // Go back or hide the menu on right click events.
     if (event.button === 2) {
@@ -243,7 +215,7 @@ export class PointerInput extends InputMethod {
 
     // Store the absolute mouse position, as well as the mouse position, distance, and
     // angle relative to the currently selected item.
-    this.update(event, this.centerPosition, ButtonState.eClicked);
+    this.update(this.clickPosition, this.centerPosition, ButtonState.eClicked);
 
     // A new gesture may start here.
     this.gestureDetector.reset();
@@ -258,27 +230,43 @@ export class PointerInput extends InputMethod {
     event.preventDefault();
     event.stopPropagation();
 
+    if (!this.active || event.button === 2 || event.button === 3) {
+      return;
+    }
+
     this.gestureDetector.reset();
 
-    const clickSelection = this.buttonState === ButtonState.eClicked;
+    const position = { x: event.clientX, y: event.clientY };
+    const button = this.buttonStateAt(position);
+    const clickSelection = button === ButtonState.eClicked;
 
     // Do not trigger marking-mode selections on the center item.
     const markingModeSelection =
-      this.buttonState === ButtonState.eDragged &&
-      math.getDistance(this.pointerPosition, this.centerPosition) > this.centerRadius;
+      button === ButtonState.eDragged &&
+      math.getDistance(position, this.centerPosition) > this.centerRadius;
     if (clickSelection || markingModeSelection) {
-      this.selectCallback(
-        this.pointerPosition,
-        SelectionType.eActiveItem,
-        SelectionSource.eClick
-      );
+      // Refresh hover before selecting, including releases between two motion samples.
+      this.update(position, this.centerPosition, button);
+      this.selectCallback(position, SelectionType.eActiveItem, SelectionSource.eClick);
     }
 
     this.clickPosition = null;
 
     // Store the absolute mouse position, as well as the mouse position, distance, and
     // angle relative to the currently selected item.
-    this.update(event, this.centerPosition, ButtonState.eReleased);
+    if (this.active) {
+      this.update(position, this.centerPosition, ButtonState.eReleased);
+    }
+  }
+
+  /** Ends a canceled mouse, touch or pen gesture without selecting an item. */
+  public onPointerCancelEvent() {
+    if (!this.active) {
+      return;
+    }
+    this.gestureDetector.reset();
+    this.clickPosition = null;
+    this.update(this.pointerPosition, this.centerPosition, ButtonState.eReleased);
   }
 
   /** This method should be called when a key is pressed. */
@@ -342,42 +330,49 @@ export class PointerInput extends InputMethod {
 
   // Private interface -------------------------------------------------------------------
 
+  private buttonStateAt(position: Vec2): ButtonState {
+    if (
+      this.buttonState === ButtonState.eClicked &&
+      this.clickPosition &&
+      math.getDistance(position, this.clickPosition) >= this.dragThreshold
+    ) {
+      return this.enableMarkingMode ? ButtonState.eDragged : ButtonState.eReleased;
+    }
+    return this.buttonState;
+  }
+
   /**
    * Store the absolute mouse position, as well as the current center of the menu, and the
    * current button state. If either of these values changed, a new state will be
    * emitted.
    *
-   * @param pointer Either a mouse event or an Vec2.
+   * @param pointer The current pointer coordinates.
    * @param center The current center of the menu.
    * @param button The current button state.
    */
-  private update(pointer: MouseEvent | Vec2, center: Vec2, button: ButtonState) {
-    if (pointer instanceof MouseEvent) {
-      this.update({ x: pointer.clientX, y: pointer.clientY }, center, button);
-    } else {
-      if (
-        this.centerPosition.x !== center.x ||
-        this.centerPosition.y !== center.y ||
-        this.buttonState !== button ||
-        this.pointerPosition.x !== pointer.x ||
-        this.pointerPosition.y !== pointer.y
-      ) {
-        this.centerPosition = center;
-        this.buttonState = button;
-        this.pointerPosition = pointer;
+  private update(pointer: Vec2, center: Vec2, button: ButtonState) {
+    if (
+      this.centerPosition.x !== center.x ||
+      this.centerPosition.y !== center.y ||
+      this.buttonState !== button ||
+      this.pointerPosition.x !== pointer.x ||
+      this.pointerPosition.y !== pointer.y
+    ) {
+      this.centerPosition = center;
+      this.buttonState = button;
+      this.pointerPosition = pointer;
 
-        const toPointer = math.subtract(pointer, center);
+      const toPointer = math.subtract(pointer, center);
 
-        const state: InputState = {
-          button,
-          absolutePosition: pointer,
-          relativePosition: toPointer,
-          distance: math.getLength(toPointer),
-          angle: math.getAngle(toPointer),
-        };
+      const state: InputState = {
+        button,
+        absolutePosition: pointer,
+        relativePosition: toPointer,
+        distance: math.getLength(toPointer),
+        angle: math.getAngle(toPointer),
+      };
 
-        this.stateCallback(state);
-      }
+      this.stateCallback(state);
     }
   }
 }

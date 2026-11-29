@@ -367,6 +367,17 @@ pub fn same_shortcut(a: &str, b: &str) -> bool {
     }
 }
 
+/// Returns whether an accelerator contains a key resolved through `VkKeyScanW`.
+pub fn uses_current_keyboard_layout(shortcut: &str) -> bool {
+    let shortcut = shortcut.trim();
+    shortcut.ends_with("++")
+        || shortcut.split('+').any(|part| {
+            let mut chars = part.chars();
+            part.eq_ignore_ascii_case("plus")
+                || matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_ascii_alphanumeric())
+        })
+}
+
 /// Formats a shortcut for messages, e.g. `Control+Space` as `Ctrl+Space`.
 pub fn display(shortcut: &str) -> String {
     shortcut
