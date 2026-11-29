@@ -48,6 +48,18 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
+      - name: Parse benchmark scripts in Windows PowerShell
+        shell: powershell
+        run: |
+          foreach ($file in 'scripts/measure.ps1', 'scripts/benchmark-tree.ps1', 'scripts/benchmark-menu.ps1') {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path -LiteralPath $file).Path, [ref]$tokens, [ref]$errors
+            ) | Out-Null
+            if ($errors) { throw ($errors | Out-String) }
+          }
+
       - name: Lint TypeScript & JavaScript
         run: npm run lint
 

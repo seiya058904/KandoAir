@@ -143,10 +143,10 @@ function Add-TrackedProcess($row, [bool]$initialSample) {
     Name = [string]$row.Name
     Handle = $handle
     HasExitAccounting = $null -ne $handle
-    CpuStart = if ($initialSample -or $birth -lt $startFileTime) { $cpu } else { 0L }
+    CpuStart = $(if ($initialSample -or $birth -lt $startFileTime) { $cpu } else { 0L })
     CpuLast = $cpu
-    CyclesStart = if ($times -and ($initialSample -or $birth -lt $startFileTime)) { $times.Cycles } else { 0L }
-    CyclesLast = if ($times) { $times.Cycles } else { 0L }
+    CyclesStart = $(if ($times -and ($initialSample -or $birth -lt $startFileTime)) { $times.Cycles } else { 0L })
+    CyclesLast = $(if ($times) { $times.Cycles } else { 0L })
     LastSeen = [long]$row.Timestamp_Sys100NS
     ExitTime = 0L
   }
@@ -346,6 +346,14 @@ try {
 
   $last = $samples[$samples.Count - 1]
   $cpuMs = if ($job) { $last.JobCpuMs } else { $last.CpuMs }
+  $coverage = 'Observed process identities. Entire lifetimes between samples are not measured.'
+  $jobProcessCount = $null
+  $jobMismatches = $null
+  if ($job) {
+    $coverage = 'Windows Job Object CPU time, including exited member processes.'
+    $jobProcessCount = $samples[0].JobActiveProcesses + $last.JobTotalProcesses - $samples[0].JobTotalProcesses
+    $jobMismatches = @($samples | Where-Object { $_.JobActiveProcesses -ne $_.ProcessCount }).Count
+  }
   $result = [pscustomobject]@{
     Name = $Name
     RootProcessIds = @($roots | ForEach-Object { $_.IDProcess })
@@ -366,19 +374,13 @@ try {
     CpuCyclesObserved = $last.CpuCycles
     ProcessesWithoutAccountingHandle = @($tracked | Where-Object { -not $_.HasExitAccounting }).Count
     Seconds = [math]::Round($last.Seconds, 3)
-    CpuCoverage = if ($job) { 'Windows Job Object CPU time, including exited member processes.' } else {
-      'Observed process identities. Entire lifetimes between samples are not measured.'
-    }
-    JobProcessesDuringWindow = if ($job) {
-      $samples[0].JobActiveProcesses + $last.JobTotalProcesses - $samples[0].JobTotalProcesses
-    }
-    JobMembershipCountMismatches = if ($job) {
-      @($samples | Where-Object { $_.JobActiveProcesses -ne $_.ProcessCount }).Count
-    }
-    ContextSwitchesObserved = if ($ContextSwitches) { $threadSwitches }
-    PairedThreadIntervals = if ($ContextSwitches) { $threadIntervals }
-    UnpairedThreadStarts = if ($ContextSwitches) { $unpairedThreadStarts }
-    UnpairedThreadEnds = if ($ContextSwitches) { $unpairedThreadEnds }
+    CpuCoverage = $coverage
+    JobProcessesDuringWindow = $jobProcessCount
+    JobMembershipCountMismatches = $jobMismatches
+    ContextSwitchesObserved = $(if ($ContextSwitches) { $threadSwitches })
+    PairedThreadIntervals = $(if ($ContextSwitches) { $threadIntervals })
+    UnpairedThreadStarts = $(if ($ContextSwitches) { $unpairedThreadStarts })
+    UnpairedThreadEnds = $(if ($ContextSwitches) { $unpairedThreadEnds })
   }
   if ($Json) {
     $result | Add-Member -NotePropertyName 'Samples' -NotePropertyValue $samples.ToArray()
