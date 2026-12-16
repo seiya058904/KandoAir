@@ -4,6 +4,12 @@ SPDX-FileCopyrightText: KandoAir contributors
 SPDX-License-Identifier: CC-BY-4.0
 -->
 
+<p align="center">
+  <a href="https://github.com/seiya058904/KandoAir/releases/latest">
+    <img src="docs/readme-cover.svg" width="100%" alt="KandoAir — An eight-way pie menu opens around the pointer." />
+  </a>
+</p>
+
 <!-- project:start -->
 # KandoAir
 
@@ -11,12 +17,6 @@ A lightweight, Windows-only pie menu based on Kando 3.0.1. A native Rust Win32 h
 
 **[Download v0.1.1](https://github.com/seiya058904/KandoAir/releases/latest)** · [Source](https://github.com/seiya058904/KandoAir)
 <!-- project:end -->
-
-<p align="center">
-  <a href="https://github.com/seiya058904/KandoAir/releases/latest">
-    <img src="docs/readme-cover.svg" width="100%" alt="KandoAir — Lightweight Windows pie menu in Rust + WebView2" />
-  </a>
-</p>
 
 <div align="center">
 

@@ -1,129 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="480" viewBox="0 0 1440 480" role="img" aria-labelledby="title desc">
-  <title id="title">KandoAir — Lightweight Windows Pie Menu in Rust + WebView2</title>
-  <desc id="desc">Original vector illustration showing KandoAir's radial pie menu, marking-mode gesture trail, and lightweight footprint metrics over a calm slate-blue Windows backdrop.</desc>
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#090F1C"/>
-      <stop offset="0.52" stop-color="#101B2F"/>
-      <stop offset="1" stop-color="#16263E"/>
-    </linearGradient>
-    <radialGradient id="glowCyan" cx="74%" cy="48%" r="44%">
-      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.22"/>
-      <stop offset="0.55" stop-color="#2563EB" stop-opacity="0.08"/>
-      <stop offset="1" stop-color="#090F1C" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="glowMint" cx="62%" cy="84%" r="36%">
-      <stop offset="0" stop-color="#34D399" stop-opacity="0.15"/>
-      <stop offset="1" stop-color="#090F1C" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#38BDF8"/>
-      <stop offset="1" stop-color="#34D399"/>
-    </linearGradient>
-    <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.9"/>
-      <stop offset="1" stop-color="#34D399" stop-opacity="0.85"/>
-    </linearGradient>
-    <linearGradient id="nodeGlass" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#273B59" stop-opacity="0.95"/>
-      <stop offset="1" stop-color="#162338" stop-opacity="0.92"/>
-    </linearGradient>
-    <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse">
-      <path d="M36 0H0V36" fill="none" stroke="#93C5FD" stroke-opacity="0.045" stroke-width="1"/>
-    </pattern>
-    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#020617" flood-opacity="0.6"/>
-    </filter>
-  </defs>
-
-  <!-- Canvas & atmospheric lighting -->
-  <rect width="1440" height="480" rx="20" fill="url(#bg)"/>
-  <rect width="1440" height="480" rx="20" fill="url(#glowCyan)"/>
-  <rect width="1440" height="480" rx="20" fill="url(#glowMint)"/>
-  <rect width="1440" height="480" rx="20" fill="url(#grid)"/>
-  <rect x="16" y="16" width="1408" height="448" rx="14" fill="none" stroke="#60A5FA" stroke-opacity="0.14" stroke-width="1"/>
-
-  <!-- Left editorial typography -->
-  <rect x="76" y="64" width="68" height="4" rx="2" fill="url(#accent)"/>
-  <g font-family="Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif">
-    <text x="76" y="128" fill="#F8FAFC" font-size="56" font-weight="700" letter-spacing="-1">KandoAir</text>
-    <text x="76" y="170" fill="#94A3B8" font-size="22" font-weight="400">Lightweight Windows pie menu. No Electron.</text>
-
-    <!-- Metric pills -->
-    <g transform="translate(76, 214)">
-      <rect width="236" height="68" rx="12" fill="#132036" stroke="#38BDF8" stroke-opacity="0.26"/>
-      <text x="18" y="30" fill="#38BDF8" font-size="24" font-weight="700">Suspend-on-hide</text>
-      <text x="18" y="52" fill="#94A3B8" font-size="13">Idle menu renderer</text>
-
-      <rect x="252" width="236" height="68" rx="12" fill="#132036" stroke="#34D399" stroke-opacity="0.26"/>
-      <text x="270" y="30" fill="#34D399" font-size="24" font-weight="700">~24.4 MiB</text>
-      <text x="270" y="52" fill="#94A3B8" font-size="13">Unpacked portable app</text>
-
-      <rect y="84" width="236" height="68" rx="12" fill="#132036" stroke="#60A5FA" stroke-opacity="0.26"/>
-      <text x="18" y="114" fill="#60A5FA" font-size="24" font-weight="700">Settings isolation</text>
-      <text x="18" y="136" fill="#94A3B8" font-size="13">Browser processes exit on close</text>
-
-      <rect x="252" y="84" width="236" height="68" rx="12" fill="#132036" stroke="#A78BFA" stroke-opacity="0.26"/>
-      <text x="270" y="114" fill="#A78BFA" font-size="24" font-weight="700">~1.36 MiB</text>
-      <text x="270" y="136" fill="#94A3B8" font-size="13">Native Rust host executable</text>
-    </g>
-
-    <text x="76" y="424" fill="#64748B" font-size="13" letter-spacing="1.8">RUST WIN32 HOST  ·  SYSTEM WEBVIEW2  ·  30 LANGUAGES  ·  9 NATIVE ACTIONS</text>
-  </g>
-
-  <!-- Right radial pie menu illustration -->
-  <g transform="translate(1040, 240)" filter="url(#softShadow)">
-    <!-- Outer subtle orbit -->
-    <circle r="176" fill="none" stroke="#60A5FA" stroke-opacity="0.16" stroke-width="1.5" stroke-dasharray="6 8"/>
-    <circle r="134" fill="#0E1729" fill-opacity="0.65" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="1.5"/>
-
-    <!-- Active wedge highlight (top-right) -->
-    <path d="M 0 0 L 42 -127 A 134 134 0 0 1 127 -42 Z" fill="#38BDF8" fill-opacity="0.16"/>
-    <line x1="0" y1="0" x2="96" y2="-96" stroke="url(#ringGrad)" stroke-width="3" stroke-linecap="round"/>
-
-    <!-- Center hub -->
-    <circle r="34" fill="url(#nodeGlass)" stroke="url(#ringGrad)" stroke-width="2.5"/>
-    <circle r="10" fill="#38BDF8"/>
-
-    <!-- 6 Radial items -->
-    <!-- Top (0 deg) -->
-    <g transform="translate(0, -134)">
-      <circle r="28" fill="url(#nodeGlass)" stroke="#60A5FA" stroke-opacity="0.45" stroke-width="1.5"/>
-      <rect x="-9" y="-9" width="18" height="18" rx="4" fill="none" stroke="#E2E8F0" stroke-width="2"/>
-      <path d="M-4 0 L0 4 L5 -4" fill="none" stroke="#34D399" stroke-width="2" stroke-linecap="round"/>
-    </g>
-    <!-- Top-Right (60 deg) - Active -->
-    <g transform="translate(116, -67)">
-      <circle r="32" fill="#1B3252" stroke="#38BDF8" stroke-width="2.5"/>
-      <path d="M-8 -4 L8 -4 L4 7 L-4 7 Z" fill="none" stroke="#38BDF8" stroke-width="2" stroke-linejoin="round"/>
-      <circle cx="0" cy="-8" r="2.5" fill="#34D399"/>
-    </g>
-    <!-- Bottom-Right (120 deg) -->
-    <g transform="translate(116, 67)">
-      <circle r="28" fill="url(#nodeGlass)" stroke="#60A5FA" stroke-opacity="0.45" stroke-width="1.5"/>
-      <path d="M-7 -6 L7 0 L-7 6 Z" fill="#E2E8F0"/>
-    </g>
-    <!-- Bottom (180 deg) -->
-    <g transform="translate(0, 134)">
-      <circle r="28" fill="url(#nodeGlass)" stroke="#60A5FA" stroke-opacity="0.45" stroke-width="1.5"/>
-      <circle r="7" fill="none" stroke="#E2E8F0" stroke-width="2"/>
-      <circle r="2" fill="#E2E8F0"/>
-    </g>
-    <!-- Bottom-Left (240 deg) -->
-    <g transform="translate(-116, 67)">
-      <circle r="28" fill="url(#nodeGlass)" stroke="#60A5FA" stroke-opacity="0.45" stroke-width="1.5"/>
-      <path d="M-7 0 H7 M0 -7 V7" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round"/>
-    </g>
-    <!-- Top-Left (300 deg) -->
-    <g transform="translate(-116, -67)">
-      <circle r="28" fill="url(#nodeGlass)" stroke="#60A5FA" stroke-opacity="0.45" stroke-width="1.5"/>
-      <path d="M-7 -3 L0 -8 L7 -3 V6 H-7 Z" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linejoin="round"/>
-    </g>
-
-    <!-- Hotkey pill badge -->
-    <g transform="translate(88, 132)">
-      <rect width="128" height="32" rx="16" fill="#132036" stroke="#34D399" stroke-opacity="0.4"/>
-      <text x="64" y="21" text-anchor="middle" fill="#E2E8F0" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Ctrl + Space</text>
-    </g>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="440" viewBox="0 0 1200 440" role="img" aria-labelledby="title desc">
+<title id="title">KandoAir</title>
+<desc id="desc">An eight-way pie menu opens around the pointer.</desc>
+<defs>
+<linearGradient id="edge" x2="0.4" y2="1">
+<stop offset="0" stop-color="#5982ff"/>
+<stop offset="1" stop-color="#5c33d7"/>
+</linearGradient>
+</defs>
+<rect x="0" y="0" width="1200" height="520" rx="0" fill="#12172a"/>
+<path fill="none" d="M-20 302 Q268 400 459 319T1220 29" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 310 Q268 406 459 325T1220 36" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 318 Q268 412 459 331T1220 43" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 326 Q268 418 459 337T1220 50" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 334 Q268 424 459 343T1220 57" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 342 Q268 430 459 349T1220 64" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 350 Q268 436 459 355T1220 71" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 358 Q268 442 459 361T1220 78" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 366 Q268 448 459 367T1220 85" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 374 Q268 454 459 373T1220 92" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 382 Q268 460 459 379T1220 99" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 390 Q268 466 459 385T1220 106" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 398 Q268 472 459 391T1220 113" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 406 Q268 478 459 397T1220 120" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 414 Q268 484 459 403T1220 127" stroke="#2c3864" stroke-width="2"/>
+<path fill="none" d="M-20 422 Q268 490 459 409T1220 134" stroke="#2c3864" stroke-width="2"/>
+<g transform="translate(858 220) rotate(0) scale(1)" >
+<circle cx="0" cy="0" r="183" fill="none" stroke="#454965" stroke-width="2"/>
+<g transform="rotate(0)" >
+<path fill="url(#edge)" d="M-26-66L-62-158Q0-184 62-158L26-66Q0-76-26-66Z"/>
+<circle cx="0" cy="-122" r="11" fill="#fff3d7"/>
+</g>
+<g transform="rotate(45)" >
+<path fill="#85d7ff" d="M-26-66L-62-158Q0-184 62-158L26-66Q0-76-26-66Z"/>
+<circle cx="0" cy="-122" r="11" fill="#12172a"/>
+</g>
+<g transform="rotate(90)" >
+<path fill="url(#edge)" d="M-26-66L-62-158Q0-184 62-158L26-66Q0-76-26-66Z"/>
+<circle cx="0" cy="-122" r="11" fill="#fff3d7"/>
+</g>
+<g transform="rotate(135)" >
+<path fill="url(#edge)" d="M-26-66L-62-158Q0-184 62-158L26-66Q0-76-26-66Z"/>
+<circle cx="0" cy="-122" r="11" fill="#fff3d7"/>
+</g>
+<g transform="rotate(180)" >
+<path fill="url(#edge)" d="M-26-66L-62-158Q0-184 62-158L26-66Q0-76-26-66Z"/>
+<circle cx="0" cy="-122" r="11" fill="#fff3d7"/>
+</g>
+<g transform="rotate(225)" >
+<path fill="url(#edge)" d="M-26-66L-62-158Q0-184 62-158L26-66Q0-76-26-66Z"/>
+<circle cx="0" cy="-122" r="11" fill="#fff3d7"/>
+</g>
+<g transform="rotate(270)" >
+<path fill="url(#edge)" d="M-26-66L-62-158Q0-184 62-158L26-66Q0-76-26-66Z"/>
+<circle cx="0" cy="-122" r="11" fill="#fff3d7"/>
+</g>
+<g transform="rotate(315)" >
+<path fill="url(#edge)" d="M-26-66L-62-158Q0-184 62-158L26-66Q0-76-26-66Z"/>
+<circle cx="0" cy="-122" r="11" fill="#fff3d7"/>
+</g>
+<circle cx="0" cy="0" r="48" fill="#85d7ff"/>
+<circle cx="0" cy="0" r="19" fill="#12172a"/>
+</g>
+<text x="50" y="240" fill="#fff3d7" font-family="Arial Black,Arial,sans-serif" font-size="124" font-weight="900" letter-spacing="-5" >KandoAir</text>
+<g transform="translate(985 107) rotate(0) scale(1)" >
+<path fill="#fff3d7" d="M0-26L38 4L17 7L24 23L10 30L0 11L-13 23Z" stroke="#12172a" stroke-width="4"/>
+</g>
 </svg>
