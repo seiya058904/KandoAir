@@ -62,6 +62,9 @@ export function getDistanceToLineSegment(
 ): number {
   const lineVec = subtract(lineEnd, lineStart);
   const lineLength = getLength(lineVec);
+  if (lineLength === 0) {
+    return getDistance(point, lineStart);
+  }
   const lineDir = multiply(lineVec, 1 / lineLength);
 
   const pointVec = subtract(point, lineStart);

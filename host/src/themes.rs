@@ -358,36 +358,46 @@ fn load_menu_theme_by_id(paths: &Paths, id: &str) -> Option<Value> {
     None
 }
 
-/// The description of the currently active menu theme (`MenuThemeDescription`).
-pub fn current_menu_theme(paths: &Paths, settings: &GeneralSettings, dark_mode: bool) -> Value {
+/// Loads the active menu theme description and its accent color overrides in a single
+/// theme-file pass.
+pub fn current_menu_theme_and_colors(
+    paths: &Paths,
+    settings: &GeneralSettings,
+    dark_mode: bool,
+) -> (Value, Value) {
     let wanted = active_theme_id(settings, dark_mode);
-    load_menu_theme_by_id(paths, wanted)
-        .or_else(|| load_menu_theme_by_id(paths, DEFAULT_THEME))
-        .unwrap_or_else(|| {
-            let bundled_url = format!("https://{APP_HOST}/assets/menu-themes");
-            let mut fallback = Map::new();
-            fallback.insert("name".into(), json!("Default"));
-            build_theme_description(DEFAULT_THEME, fallback, &bundled_url)
-        })
-}
-
-/// The accent color overrides for the active theme and current system color scheme.
-pub fn current_colors(paths: &Paths, settings: &GeneralSettings, dark_mode: bool) -> Value {
-    let wanted = active_theme_id(settings, dark_mode);
-    let resolved_id = if load_menu_theme_by_id(paths, wanted).is_some() {
-        wanted
-    } else {
-        DEFAULT_THEME
+    let (resolved_id, theme) = match load_menu_theme_by_id(paths, wanted) {
+        Some(theme) => (wanted, theme),
+        None => {
+            let fallback = load_menu_theme_by_id(paths, DEFAULT_THEME).unwrap_or_else(|| {
+                let bundled_url = format!("https://{APP_HOST}/assets/menu-themes");
+                let mut map = Map::new();
+                map.insert("name".into(), json!("Default"));
+                build_theme_description(DEFAULT_THEME, map, &bundled_url)
+            });
+            (DEFAULT_THEME, fallback)
+        }
     };
     let overrides = if settings.enable_dark_mode_for_menu_themes && dark_mode {
         &settings.dark_menu_theme_colors
     } else {
         &settings.menu_theme_colors
     };
-    overrides
+    let colors = overrides
         .get(resolved_id)
         .cloned()
-        .unwrap_or_else(|| json!({}))
+        .unwrap_or_else(|| json!({}));
+    (theme, colors)
+}
+
+/// The description of the currently active menu theme (`MenuThemeDescription`).
+pub fn current_menu_theme(paths: &Paths, settings: &GeneralSettings, dark_mode: bool) -> Value {
+    current_menu_theme_and_colors(paths, settings, dark_mode).0
+}
+
+/// The accent color overrides for the active theme and current system color scheme.
+pub fn current_colors(paths: &Paths, settings: &GeneralSettings, dark_mode: bool) -> Value {
+    current_menu_theme_and_colors(paths, settings, dark_mode).1
 }
 
 fn build_sound_theme_description(

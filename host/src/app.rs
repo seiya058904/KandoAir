@@ -51,7 +51,11 @@ const TIMER_SAVE_GENERAL: usize = 12;
 const TIMER_SAVE_MENUS: usize = 13;
 const TIMER_TRAY_CLEANUP: usize = 14;
 const TIMER_RETRY_MENU: usize = 15;
+const TIMER_MENU_RELEASE_SURFACE: usize = 16;
 
+/// Delay after hiding the menu before clearing WebView2 visibility so Chromium can evict
+/// compositor tiles and VRAM ahead of idle suspension while keeping rapid re-opens warm.
+const MENU_SURFACE_RELEASE_DELAY_MS: u32 = 1000;
 /// Delay after hiding the menu before its web view is suspended.
 const MENU_IDLE_DELAY_MS: u32 = 5000;
 /// Consecutive automatic attempts to recreate a failed menu web view. After that, the
@@ -170,7 +174,13 @@ pub fn reply_from_worker(
     job: impl FnOnce() -> Result<Value, String> + Send + 'static,
 ) {
     spawn_worker(move || {
-        let result = job();
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+            Ok(res) => res,
+            Err(_) => {
+                log!("a worker reply job panicked");
+                Err("worker thread panicked".into())
+            }
+        };
         post_worker_event(WorkerEvent::Reply { target, id, result });
     });
 }
@@ -180,11 +190,11 @@ type DeferredTask = Box<dyn FnOnce(&App)>;
 
 /// Bounded worker pool (3 COM-initialized threads) for rendering app icons without
 /// spawning an OS thread per icon when AppPicker loads hundreds of apps.
-static ICON_QUEUE: OnceLock<mpsc::Sender<(u64, String, PathBuf)>> = OnceLock::new();
+static ICON_QUEUE: OnceLock<mpsc::Sender<(u64, u64, String, PathBuf)>> = OnceLock::new();
 
-fn enqueue_icon_job(id: u64, name: String, cache_dir: PathBuf) {
+fn enqueue_icon_job(id: u64, window_id: u64, name: String, cache_dir: PathBuf) {
     let tx = ICON_QUEUE.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<(u64, String, PathBuf)>();
+        let (tx, rx) = mpsc::channel::<(u64, u64, String, PathBuf)>();
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..3 {
             let rx = rx.clone();
@@ -193,16 +203,29 @@ fn enqueue_icon_job(id: u64, name: String, cache_dir: PathBuf) {
                     let _ =
                         CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
                 }
-                loop {
-                    let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
-                    let Ok((id, name, cache_dir)) = job else {
-                        break;
-                    };
-                    let bytes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        crate::apps::icon_for_name(&cache_dir, &name)
-                    }))
-                    .unwrap_or(None);
-                    post_worker_event(WorkerEvent::Icon { id, bytes });
+                {
+                    let mut wic_factory = None;
+                    loop {
+                        let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        let Ok((id, window_id, name, cache_dir)) = job else {
+                            break;
+                        };
+                        if !crate::icons::is_window_active(window_id) {
+                            continue;
+                        }
+                        let bytes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            crate::apps::icon_for_name_with_factory(
+                                &cache_dir,
+                                &name,
+                                &mut wic_factory,
+                            )
+                        }))
+                        .unwrap_or(None);
+                        if crate::icons::is_window_active(window_id) {
+                            post_worker_event(WorkerEvent::Icon { id, bytes });
+                        }
+                    }
+                    // Explicitly drop COM WIC factory before CoUninitialize().
                 }
                 unsafe {
                     CoUninitialize();
@@ -211,7 +234,7 @@ fn enqueue_icon_job(id: u64, name: String, cache_dir: PathBuf) {
         }
         tx
     });
-    let _ = tx.send((id, name, cache_dir));
+    let _ = tx.send((id, window_id, name, cache_dir));
 }
 
 #[derive(Default)]
@@ -295,6 +318,19 @@ impl MenuTriggers {
         })
     }
 
+    fn needs_window_info(&self, trigger: &str) -> bool {
+        let key = self.key(trigger);
+        let fixed = key.and_then(|key| self.menus.get(&key)).into_iter().flatten();
+        let layout = self.layout_menus.iter().filter_map(|(shortcut, menu)| {
+            let matches =
+                shortcut == trigger || key.is_some_and(|key| self.key(shortcut) == Some(key));
+            matches.then_some(menu)
+        });
+        fixed
+            .chain(layout)
+            .any(|m| m.app_name.is_some() || m.window_name.is_some())
+    }
+
     fn choose(&self, trigger: &str, context: &Placeholders, cycle_index: usize) -> Option<usize> {
         let key = self.key(trigger);
         let fixed = key.and_then(|key| self.menus.get(&key)).into_iter().flatten();
@@ -369,6 +405,9 @@ pub struct App {
     state: RefCell<MenuState>,
     pub settings_window: RefCell<Option<Rc<SettingsWindow>>>,
     dark_mode: Cell<bool>,
+    general_dirty: Cell<bool>,
+    menus_dirty: Cell<bool>,
+    shortcuts_dirty: Cell<bool>,
     pause_inhibition: Cell<u32>,
     notified_failures: RefCell<Vec<String>>,
     taskbar_created: u32,
@@ -454,6 +493,9 @@ impl App {
             state: RefCell::new(MenuState::default()),
             settings_window: RefCell::new(None),
             dark_mode: Cell::new(shell::dark_mode()),
+            general_dirty: Cell::new(false),
+            menus_dirty: Cell::new(false),
+            shortcuts_dirty: Cell::new(false),
             pause_inhibition: Cell::new(0),
             notified_failures: RefCell::new(Vec::new()),
             taskbar_created,
@@ -579,12 +621,14 @@ impl App {
     // ---------------------------------------------------------------------------------- //
 
     fn schedule_save_general(&self) {
+        self.general_dirty.set(true);
         unsafe {
             SetTimer(Some(self.host.get()), TIMER_SAVE_GENERAL, 300, None);
         }
     }
 
     fn schedule_save_menus(&self) {
+        self.menus_dirty.set(true);
         unsafe {
             SetTimer(Some(self.host.get()), TIMER_SAVE_MENUS, 300, None);
         }
@@ -594,6 +638,7 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.host.get()), TIMER_SAVE_GENERAL);
         }
+        self.general_dirty.set(false);
         let value = self.general.borrow().to_value();
         if let Err(e) = config::write_json(&self.files.general, &value) {
             log!("failed to save general settings: {e}");
@@ -604,6 +649,7 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.host.get()), TIMER_SAVE_MENUS);
         }
+        self.menus_dirty.set(false);
         let value = self.menus.borrow().to_value();
         if let Err(e) = config::write_json(&self.files.menus, &value) {
             log!("failed to save menu settings: {e}");
@@ -611,8 +657,36 @@ impl App {
     }
 
     pub fn flush_settings(&self) {
-        self.save_general_now();
-        self.save_menus_now();
+        if self.general_dirty.get() {
+            self.save_general_now();
+        }
+        if self.menus_dirty.get() {
+            self.save_menus_now();
+        }
+    }
+
+    pub fn is_dark_mode(&self) -> bool {
+        self.dark_mode.get()
+    }
+
+    pub fn menus_use_simple_icons(&self, settings: &MenuSettings) -> bool {
+        fn item_uses_simple_icons(item: &MenuItem) -> bool {
+            let theme = match item {
+                MenuItem::Root { icon_theme, .. }
+                | MenuItem::Button { icon_theme, .. }
+                | MenuItem::Submenu { icon_theme, .. } => icon_theme.as_str(),
+            };
+            matches!(theme, "simple-icons" | "simple-icons-colored")
+                || item.children().iter().any(item_uses_simple_icons)
+        }
+        settings
+            .menus
+            .iter()
+            .any(|m| item_uses_simple_icons(&m.root))
+            || settings
+                .collections
+                .iter()
+                .any(|c| matches!(c.icon_theme.as_str(), "simple-icons" | "simple-icons-colored"))
     }
 
     pub fn files(&self) -> &Files {
@@ -641,40 +715,52 @@ impl App {
 
     /// Replaces the general settings, persists them and notifies the pages.
     pub fn set_general_settings(&self, value: &Value, from: Option<Page>) {
-        let new = GeneralSettings::from_value(value);
+        let mut new = GeneralSettings::from_value(value);
         let old = self.general.borrow().clone();
         if new == old {
             return;
         }
-        *self.general.borrow_mut() = new.clone();
-        self.schedule_save_general();
-
-        if new.tray_icon_flavor != old.tray_icon_flavor {
-            self.with_tray(|t| t.set_flavor(&new.tray_icon_flavor));
-        }
+        let mut auto_start_rolled_back = false;
         if new.auto_start != old.auto_start
             && let Err(e) = shell::set_auto_start(new.auto_start)
         {
             log!("failed to update auto-start setting: {e}");
+            new.auto_start = old.auto_start;
+            auto_start_rolled_back = true;
         }
-        if new.settings_window_color_scheme != old.settings_window_color_scheme
-            || new.settings_window_flavor != old.settings_window_flavor
-        {
-            settings_window::on_dark_mode_changed(self, self.dark_mode.get());
-        }
-        if let Some(menu) = self.menu() {
-            if new.zoom_factor != old.zoom_factor {
-                menu.set_zoom(new.zoom_factor);
+        let changed = new != old;
+        if changed {
+            *self.general.borrow_mut() = new.clone();
+            self.schedule_save_general();
+
+            if new.tray_icon_flavor != old.tray_icon_flavor {
+                self.with_tray(|t| t.set_flavor(&new.tray_icon_flavor));
             }
-            if new.keep_input_focus != old.keep_input_focus {
-                menu.set_keep_input_focus(new.keep_input_focus);
+            if new.settings_window_color_scheme != old.settings_window_color_scheme
+                || new.settings_window_flavor != old.settings_window_flavor
+            {
+                settings_window::on_dark_mode_changed(self, self.dark_mode.get());
+            }
+            if let Some(menu) = self.menu() {
+                if new.zoom_factor != old.zoom_factor {
+                    menu.set_zoom(new.zoom_factor);
+                }
+                if new.keep_input_focus != old.keep_input_focus {
+                    menu.set_keep_input_focus(new.keep_input_focus);
+                }
             }
         }
 
-        let args = vec![new.to_value(), old.to_value()];
-        self.post_event(Page::Menu, "common.general-settings-changed", args.clone());
-        if from != Some(Page::Settings) {
-            self.post_event(Page::Settings, "common.general-settings-changed", args);
+        let notify_menu = changed && new.menu_renderer_changed(&old);
+        let notify_settings = auto_start_rolled_back || (changed && from != Some(Page::Settings));
+        if notify_menu || notify_settings {
+            let args = vec![new.to_value(), old.to_value()];
+            if notify_menu {
+                self.post_event(Page::Menu, "common.general-settings-changed", args.clone());
+            }
+            if notify_settings {
+                self.post_event(Page::Settings, "common.general-settings-changed", args);
+            }
         }
     }
 
@@ -692,10 +778,18 @@ impl App {
         if new == old {
             return Ok(());
         }
-        if new.menus.len() != old.menus.len()
-            || new.menus.iter().zip(&old.menus).any(|(new, old)| {
-                new.shortcut != old.shortcut || new.conditions != old.conditions
-            })
+        let shortcuts_changed = new.menus.len() != old.menus.len()
+            || new
+                .menus
+                .iter()
+                .zip(&old.menus)
+                .any(|(new, old)| new.shortcut != old.shortcut);
+        if shortcuts_changed
+            || new
+                .menus
+                .iter()
+                .zip(&old.menus)
+                .any(|(new, old)| new.conditions != old.conditions)
         {
             *self.menu_triggers.borrow_mut() = MenuTriggers::compile(&new);
         }
@@ -704,14 +798,19 @@ impl App {
 
         // While a menu is shown, its shortcut is inhibited; the bindings are updated when
         // the menu is hidden.
-        let menu_visible = self
-            .menu_window
-            .borrow()
-            .as_ref()
-            .map(|m| m.visible.get())
-            .unwrap_or(false);
-        if !menu_visible {
-            self.bind_shortcuts();
+        if shortcuts_changed {
+            let menu_visible = self
+                .menu_window
+                .borrow()
+                .as_ref()
+                .map(|m| m.visible.get())
+                .unwrap_or(false);
+            if menu_visible {
+                self.shortcuts_dirty.set(true);
+            } else {
+                self.shortcuts_dirty.set(false);
+                self.bind_shortcuts();
+            }
         }
 
         // Menu page receives the active menu tree on show-menu and does not listen to
@@ -980,6 +1079,24 @@ impl App {
 
     fn handle_menu_request(&self, request: &Request) -> Option<Result<Value, String>> {
         match request.channel.as_str() {
+            "menu-window.bootstrap" => {
+                let general = self.general.borrow().clone();
+                let menus = self.menus.borrow();
+                let (theme, colors) = themes::current_menu_theme_and_colors(
+                    &self.paths,
+                    &general,
+                    self.dark_mode.get(),
+                );
+                let sound_theme = themes::current_sound_theme(&self.paths, &general);
+                return Some(Ok(json!({
+                    "theme": theme,
+                    "colors": colors,
+                    "soundTheme": sound_theme,
+                    "generalSettings": general.to_value(),
+                    "iconThemes": themes::icon_themes_info(&self.paths),
+                    "hasSimpleIcons": self.menus_use_simple_icons(&menus),
+                })));
+            }
             "menu-window.ready" => {
                 log!("menu page ready");
                 self.menu_ready.set(true);
@@ -1062,7 +1179,11 @@ impl App {
         let hwnd = menu.hwnd;
         self.with_environment(move |this, environment| {
             let menu_for_callback = menu.clone();
-            let result = webview::create_controller(environment, menu.hwnd, true, move |controller| {
+            let result = webview::create_controller(
+                environment,
+                menu.hwnd,
+                Some(webview::TRANSPARENT),
+                move |controller| {
                 let Some(app) = app() else { return };
                 let menu = menu_for_callback;
                 // The window may have been discarded in the meantime.
@@ -1085,7 +1206,7 @@ impl App {
                 let options = webview::ConfigureOptions {
                     app_folder: &app.paths.web_dir,
                     user_folder: &app.paths.config_dir,
-                    transparent: true,
+                    background: Some(webview::TRANSPARENT),
                     non_client_regions: false,
                 };
                 let webview = match webview::configure(&controller, &options) {
@@ -1104,7 +1225,7 @@ impl App {
                 app.attach_page(&webview, PageTarget { page: Page::Menu, id: menu.id }, hwnd);
                 let environment = app.environment.borrow().clone();
                 if let Some(environment) = environment {
-                    app.attach_icons(&webview, environment);
+                    app.attach_icons(&webview, environment, menu.id);
                 }
                 let zoom_factor = app.general.borrow().zoom_factor;
                 webview::fit_to_window(&controller, hwnd);
@@ -1208,6 +1329,25 @@ impl App {
         }
     }
 
+    fn wake_menu(&self, menu: &MenuWindow) {
+        if menu.wake() && !menu.visible.get() {
+            unsafe {
+                SetTimer(
+                    Some(self.host.get()),
+                    TIMER_MENU_RELEASE_SURFACE,
+                    MENU_SURFACE_RELEASE_DELAY_MS,
+                    None,
+                );
+                SetTimer(
+                    Some(self.host.get()),
+                    TIMER_MENU_IDLE,
+                    MENU_IDLE_DELAY_MS,
+                    None,
+                );
+            }
+        }
+    }
+
     /// Shows a menu. This is called for shortcuts, tray entries, previews and the
     /// command line (the counterpart of Kando's `MenuWindow.showMenu`).
     pub fn show_menu(&self, request: ShowRequest) {
@@ -1220,10 +1360,6 @@ impl App {
             *self.pending_show.borrow_mut() = Some(request);
             return;
         }
-
-        // Start waking the suspended WebView2 renderer immediately while Rust evaluates
-        // conditions and prepares the payload in parallel.
-        self.resume_menu();
 
         let behavior = self.general.borrow().same_shortcut_behavior.clone();
         // A menu that is already fading out should not block or cycle a new trigger.
@@ -1268,15 +1404,28 @@ impl App {
         }
 
         // Capture foreground window & pointer first so trigger conditions can match them.
-        // For "re-open", keep the previously captured foreground app/title and refresh only
-        // the pointer coordinates so conditional menus still match without flicker.
+        // Skip OpenProcess / GetWindowTextW on the hot path unless a candidate menu for
+        // this trigger actually defines appName / windowName conditions; placeholder values
+        // are still filled immediately after the window is shown.
         let pointer = Placement::pointer();
+        let needs_window_info = match &request {
+            ShowRequest::Trigger(trigger) => self.menu_triggers.borrow().needs_window_info(trigger),
+            _ => false,
+        };
+        let mut deferred_placeholder_hwnd: Option<HWND> = None;
         let (captured_prev, captured_placeholders, captured_pointer) = if !visible {
             let mut previous = unsafe { GetForegroundWindow() };
             if previous == self.host.get() || previous == menu_window.hwnd {
                 previous = HWND::default();
             }
-            let (app_name, window_name) = shell::window_app_and_title(previous);
+            let (app_name, window_name) = if needs_window_info {
+                shell::window_app_and_title(previous)
+            } else {
+                if !previous.is_invalid() {
+                    deferred_placeholder_hwnd = Some(previous);
+                }
+                (String::new(), String::new())
+            };
             let placeholders = Placeholders {
                 app_name,
                 window_name,
@@ -1298,6 +1447,10 @@ impl App {
             log!("no menu found for {request:?}");
             return;
         };
+
+        // Only wake WebView2 and restore controller visibility once a menu is matched so
+        // unmatched triggers never allocate a compositor surface unnecessarily.
+        self.wake_menu(&menu_window);
 
         let general = self.general.borrow().clone();
 
@@ -1371,9 +1524,21 @@ impl App {
         webview::post_json(&webview, &message);
         unsafe {
             let _ = KillTimer(Some(self.host.get()), TIMER_MENU_HIDE);
+            let _ = KillTimer(Some(self.host.get()), TIMER_MENU_RELEASE_SURFACE);
             let _ = KillTimer(Some(self.host.get()), TIMER_MENU_IDLE);
         }
         menu_window.show(general.keep_input_focus);
+
+        // Populate {{app_name}} and {{window_name}} placeholders after the show path has
+        // already been dispatched to WebView2 and DWM.
+        if let Some(previous) = deferred_placeholder_hwnd {
+            let (app_name, window_name) = shell::window_app_and_title(previous);
+            let mut state = self.state.borrow_mut();
+            if state.opening == Some(opening) {
+                state.placeholders.app_name = app_name;
+                state.placeholders.window_name = window_name;
+            }
+        }
     }
 
     fn choose_menu(
@@ -1424,6 +1589,16 @@ impl App {
     }
 
     fn schedule_menu_hide(&self, delay_ms: u32) {
+        if delay_ms == 0 {
+            {
+                let mut state = self.state.borrow_mut();
+                state.closing = true;
+                state.close_deadline = Some(Instant::now());
+            }
+            // Avoid Win32's ~15.6ms USER_TIMER_MINIMUM floor when fadeOutDuration is 0.
+            self.defer(|app| app.hide_menu_now());
+            return;
+        }
         {
             let mut state = self.state.borrow_mut();
             state.closing = true;
@@ -1438,7 +1613,7 @@ impl App {
         match kind {
             "closeMenu" => {
                 let fade = self.general.borrow().fade_out_duration as u32;
-                self.schedule_menu_hide(fade.max(1));
+                self.schedule_menu_hide(fade);
             }
             "activateMenu" => {
                 if path.is_empty() {
@@ -1487,9 +1662,20 @@ impl App {
         match action {
             None => self.request_close(true),
             Some(Action::OpenMenu { menu }) => {
-                if !menu.trim().is_empty() {
-                    self.show_menu(ShowRequest::Name(menu));
+                let target = menu.trim();
+                let exists = !target.is_empty()
+                    && self
+                        .menus
+                        .borrow()
+                        .menus
+                        .iter()
+                        .any(|m| m.root.name() == target);
+                if exists {
+                    self.show_menu(ShowRequest::Name(target.to_string()));
                 } else {
+                    if !target.is_empty() {
+                        self.notify_failure(&Failure::Other(format!("Menu not found: {target}")));
+                    }
                     self.request_close(true);
                 }
             }
@@ -1581,7 +1767,9 @@ impl App {
         // A WM_TIMER already in the queue can outlive KillTimer and a newer opening.
         let deadline = self.state.borrow().close_deadline;
         let Some(deadline) = deadline else { return };
-        if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if let Some(remaining) = deadline.checked_duration_since(Instant::now())
+            && remaining > Duration::from_millis(2)
+        {
             let delay_ms = (remaining.as_millis() + 1).min(u32::MAX as u128) as u32;
             unsafe { SetTimer(Some(self.host.get()), TIMER_MENU_HIDE, delay_ms, None); }
             return;
@@ -1603,12 +1791,18 @@ impl App {
         menu.visible.set(false);
         menu.hide(restore);
 
+        let rebind = self.shortcuts_dirty.replace(false);
         if inhibition > 0 {
-            // Failures are reported by bind_shortcuts() below.
-            let _ = self.with_hotkeys(|h| h.release(inhibition));
+            let failures = self
+                .with_hotkeys(|h| h.release(inhibition))
+                .unwrap_or_default();
+            if !rebind {
+                self.report_shortcut_failures(failures);
+            }
         }
-        // Menu settings may have changed while the menu was open.
-        self.bind_shortcuts();
+        if rebind {
+            self.bind_shortcuts();
+        }
 
         if let Some(codes) = hotkey {
             let inhibition = self.with_hotkeys(|h| h.inhibit("*")).unwrap_or(0);
@@ -1635,6 +1829,12 @@ impl App {
         }
 
         unsafe {
+            SetTimer(
+                Some(self.host.get()),
+                TIMER_MENU_RELEASE_SURFACE,
+                MENU_SURFACE_RELEASE_DELAY_MS,
+                None,
+            );
             SetTimer(
                 Some(self.host.get()),
                 TIMER_MENU_IDLE,
@@ -1700,9 +1900,10 @@ impl App {
                 };
                 // Escape '&' so Win32 AppendMenuW does not turn it into an accelerator underline.
                 let safe_name = menu.root.name().replace('&', "&&");
+                let safe_shortcut = shortcut.replace('&', "&&");
                 entries.push(MenuEntry::Item {
                     id: TRAY_MENU_BASE + index as u32,
-                    label: format!("{safe_name} ({shortcut})"),
+                    label: format!("{safe_name} ({safe_shortcut})"),
                     checked: false,
                 });
             }
@@ -1841,6 +2042,11 @@ impl App {
         }
         match id {
             TIMER_MENU_HIDE => self.hide_menu_now(),
+            TIMER_MENU_RELEASE_SURFACE => {
+                if let Some(menu) = self.menu() {
+                    menu.release_hidden_surface();
+                }
+            }
             TIMER_MENU_IDLE => self.suspend_menu_if_idle(),
             TIMER_SAVE_GENERAL => self.save_general_now(),
             TIMER_SAVE_MENUS => self.save_menus_now(),
@@ -1877,10 +2083,16 @@ impl App {
     }
 
     /// Serves generated app icons to a web view using a bounded 3-thread worker pool.
-    pub fn attach_icons(&self, webview: &ICoreWebView2, environment: ICoreWebView2Environment) {
+    pub fn attach_icons(
+        &self,
+        webview: &ICoreWebView2,
+        environment: ICoreWebView2Environment,
+        window_id: u64,
+    ) {
         let result = crate::icons::register(
             webview,
             environment,
+            window_id,
             self.paths.icon_cache(),
             enqueue_icon_job,
         );
@@ -2090,5 +2302,22 @@ mod tests {
         assert_eq!(triggers.layout_menus.len(), 4);
         assert_eq!(triggers.choose("Ctrl+é", &Placeholders::default(), 0), Some(2));
         assert_eq!(triggers.choose("Ctrl+F10", &Placeholders::default(), 0), Some(0));
+    }
+
+    #[test]
+    fn needs_window_info_only_when_matching_trigger_has_app_or_window_condition() {
+        let root = json!({"type": "root", "name": "Menu", "children": []});
+        let settings = MenuSettings::from_value(&json!({ "menus": [
+            {"shortcut": "Ctrl+Space", "root": root},
+            {"shortcut": "Ctrl+1", "root": root, "conditions": {"screenArea": {"xMin": 100}}},
+            {"shortcut": "Ctrl+2", "root": root, "conditions": {"appName": "code.exe"}},
+            {"shortcut": "Ctrl+3", "root": root, "conditions": {"windowName": "Terminal"}}
+        ] })).unwrap();
+        let triggers = MenuTriggers::compile(&settings);
+        assert!(!triggers.needs_window_info("Ctrl+Space"));
+        assert!(!triggers.needs_window_info("Ctrl+1"));
+        assert!(triggers.needs_window_info("Ctrl+2"));
+        assert!(triggers.needs_window_info("Ctrl+3"));
+        assert!(!triggers.needs_window_info("Ctrl+9"));
     }
 }

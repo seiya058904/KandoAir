@@ -110,6 +110,7 @@ export class GestureDetector extends EventEmitter {
 
           this.reset(idealCoords);
           this.emit('selection', idealCoords);
+          return;
         }
         this.strokeEnd = coords;
         return;

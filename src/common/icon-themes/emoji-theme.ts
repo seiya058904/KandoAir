@@ -42,7 +42,7 @@ export class EmojiTheme implements IconTheme {
     containerDiv.appendChild(iconDiv);
 
     iconDiv.classList.add('emoji-icon');
-    iconDiv.innerText = icon;
+    iconDiv.textContent = icon;
 
     return containerDiv;
   }

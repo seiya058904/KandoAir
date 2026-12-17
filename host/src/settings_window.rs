@@ -11,6 +11,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Once;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,9 +26,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::HiDpi::{
-    GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
-};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
@@ -43,6 +42,7 @@ use crate::themes;
 use crate::webview;
 
 const CLASS_NAME: PCWSTR = w!("KandoAirSettingsWindow");
+static REGISTER_SETTINGS_CLASS: Once = Once::new();
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 struct Bounds {
@@ -136,6 +136,26 @@ fn use_dark_frame(app: &App) -> bool {
     }
 }
 
+fn background_color(transparent: bool, dark: bool) -> COREWEBVIEW2_COLOR {
+    if transparent {
+        webview::TRANSPARENT
+    } else if dark {
+        COREWEBVIEW2_COLOR {
+            A: 255,
+            R: 32,
+            G: 32,
+            B: 32,
+        }
+    } else {
+        COREWEBVIEW2_COLOR {
+            A: 255,
+            R: 245,
+            G: 245,
+            B: 245,
+        }
+    }
+}
+
 fn dpi_scale_at(rect: &RECT) -> f64 {
     unsafe {
         let monitor = MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST);
@@ -223,29 +243,32 @@ impl SettingsWindow {
 
         unsafe {
             let instance = GetModuleHandleW(None)?;
-            let icon_res = PCWSTR(std::ptr::without_provenance(1));
-            let icon = LoadIconW(Some(instance.into()), icon_res).ok();
-            let sm_icon = LoadImageW(
-                Some(instance.into()),
-                icon_res,
-                IMAGE_ICON,
-                GetSystemMetrics(SM_CXSMICON),
-                GetSystemMetrics(SM_CYSMICON),
-                LR_DEFAULTCOLOR,
-            )
-            .ok()
-            .map(|h| HICON(h.0));
-            let class = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(settings_wndproc),
-                hInstance: instance.into(),
-                hCursor: LoadCursorW(None, IDC_ARROW)?,
-                hIcon: icon.unwrap_or_default(),
-                hIconSm: sm_icon.or(icon).unwrap_or_default(),
-                lpszClassName: CLASS_NAME,
-                ..Default::default()
-            };
-            RegisterClassExW(&class);
+            let cursor = LoadCursorW(None, IDC_ARROW)?;
+            REGISTER_SETTINGS_CLASS.call_once(|| {
+                let icon_res = PCWSTR(std::ptr::without_provenance(1));
+                let icon = LoadIconW(Some(instance.into()), icon_res).ok();
+                let sm_icon = LoadImageW(
+                    Some(instance.into()),
+                    icon_res,
+                    IMAGE_ICON,
+                    GetSystemMetrics(SM_CXSMICON),
+                    GetSystemMetrics(SM_CYSMICON),
+                    LR_DEFAULTCOLOR | LR_SHARED,
+                )
+                .ok()
+                .map(|h| HICON(h.0));
+                let class = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: Some(settings_wndproc),
+                    hInstance: instance.into(),
+                    hCursor: cursor,
+                    hIcon: icon.unwrap_or_default(),
+                    hIconSm: sm_icon.or(icon).unwrap_or_default(),
+                    lpszClassName: CLASS_NAME,
+                    ..Default::default()
+                };
+                RegisterClassExW(&class);
+            });
 
             let title = HSTRING::from(app.i18n.borrow().t(s::SETTINGS_WINDOW_TITLE));
             let hwnd = CreateWindowExW(
@@ -325,28 +348,7 @@ impl SettingsWindow {
         if let Some(controller) = self.controller()
             && let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>()
         {
-            let bg = if transparent {
-                COREWEBVIEW2_COLOR {
-                    A: 0,
-                    R: 0,
-                    G: 0,
-                    B: 0,
-                }
-            } else if dark {
-                COREWEBVIEW2_COLOR {
-                    A: 255,
-                    R: 32,
-                    G: 32,
-                    B: 32,
-                }
-            } else {
-                COREWEBVIEW2_COLOR {
-                    A: 255,
-                    R: 245,
-                    G: 245,
-                    B: 245,
-                }
-            };
+            let bg = background_color(transparent, dark);
             unsafe {
                 let _ = controller2.SetDefaultBackgroundColor(bg);
             }
@@ -359,6 +361,10 @@ impl SettingsWindow {
             return;
         }
         unsafe {
+            if let Some(controller) = self.controller() {
+                webview::fit_to_window(&controller, self.hwnd);
+                let _ = controller.SetIsVisible(true);
+            }
             let command = if self.maximized.get() {
                 SW_SHOWMAXIMIZED
             } else {
@@ -367,10 +373,7 @@ impl SettingsWindow {
             let _ = ShowWindow(self.hwnd, command);
             let _ = SetForegroundWindow(self.hwnd);
             if let Some(controller) = self.controller() {
-                // The web view was created while the window was hidden; it does not
-                // become visible on its own.
                 webview::fit_to_window(&controller, self.hwnd);
-                let _ = controller.SetIsVisible(true);
                 let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
         }
@@ -432,6 +435,7 @@ impl SettingsWindow {
 
     /// Closes the web view and destroys the window.
     pub fn destroy(&self) {
+        crate::icons::cancel_for_window(self.id);
         self.webview.borrow_mut().take();
         let controller = self.controller.borrow_mut().take();
         if let Some(controller) = controller {
@@ -490,7 +494,12 @@ pub fn show(app: &App) {
         *window.environment.borrow_mut() = Some(environment.clone());
         let window_for_callback = window.clone();
         let environment_for_icons = environment.clone();
-        let result = webview::create_controller(&environment, window.hwnd, false, move |controller| {
+        let initial_bg = background_color(transparent, use_dark_frame(&app));
+        let result = webview::create_controller(
+            &environment,
+            window.hwnd,
+            Some(initial_bg),
+            move |controller| {
             let Some(app) = app::app() else { return };
             let window = window_for_callback;
             if !is_current(&app, &window) {
@@ -509,10 +518,11 @@ pub fn show(app: &App) {
                     return;
                 }
             };
+            let current_bg = background_color(transparent, use_dark_frame(&app));
             let options = webview::ConfigureOptions {
                 app_folder: &app.paths.web_dir,
                 user_folder: &app.paths.config_dir,
-                transparent,
+                background: Some(current_bg),
                 non_client_regions: true,
             };
             let webview = match webview::configure(&controller, &options) {
@@ -531,7 +541,7 @@ pub fn show(app: &App) {
             };
             let target = PageTarget { page: Page::Settings, id: window.id };
             app.attach_page(&webview, target, window.hwnd);
-            app.attach_icons(&webview, environment_for_icons);
+            app.attach_icons(&webview, environment_for_icons, window.id);
             webview::fit_to_window(&controller, window.hwnd);
             unsafe {
                 // Made visible when the page is ready (see show_when_ready).
@@ -540,8 +550,6 @@ pub fn show(app: &App) {
             }
             *window.controller.borrow_mut() = Some(controller);
             *window.webview.borrow_mut() = Some(webview);
-            // The frame was applied before the controller existed; apply it again so that
-            // opaque flavors get their background color (instead of WebView2's white).
             window.apply_frame(transparent, use_dark_frame(&app));
             log!("settings web view created after {:?}", started.elapsed());
         });
@@ -728,6 +736,40 @@ fn item_for_dropped_file(name: &str, path: &str) -> Option<Value> {
 pub fn handle_request(app: &App, target: PageTarget, request: &Request) -> Option<Result<Value, String>> {
     let id = request.id;
     let result: Result<Value, String> = match request.channel.as_str() {
+        "settings-window.bootstrap" => {
+            let general = app.general.borrow().clone();
+            let menus = app.menus.borrow().clone();
+            let dark_mode = app.is_dark_mode();
+            let win = window(app);
+            let sidebar_widths = win
+                .as_ref()
+                .map(|w| serde_json::to_value(&w.state.borrow().sidebar_widths).unwrap_or_default())
+                .unwrap_or_else(|| json!({}));
+            let is_maximized = win
+                .as_ref()
+                .map(|w| w.maximized.get() || unsafe { IsZoomed(w.hwnd).as_bool() })
+                .unwrap_or(false);
+            Ok(json!({
+                "locales": app.i18n.borrow().renderer_payload(),
+                "generalSettings": general.to_value(),
+                "menuSettings": menus.to_value(),
+                "darkMode": dark_mode,
+                "backendInfo": {
+                    "name": "Windows",
+                    "supportsShortcuts": true,
+                },
+                "versionInfo": {
+                    "kandoVersion": config::VERSION,
+                    "chromeVersion": shell::webview2_version().unwrap_or_default(),
+                },
+                "activeMenuTheme": themes::current_menu_theme(&app.paths, &general, dark_mode),
+                "selectedMenu": app.current_menu_index(),
+                "sidebarWidths": sidebar_widths,
+                "iconThemes": themes::icon_themes_info(&app.paths),
+                "isMaximized": is_maximized,
+                "hasSimpleIcons": app.menus_use_simple_icons(&menus),
+            }))
+        }
         "settings-window.ready" => {
             if let Some(window) = window(app) {
                 window.show_when_ready();
@@ -980,11 +1022,30 @@ fn open_path(path: String) {
     });
 }
 
-fn backup(app: &App, general: bool) {
-    let (source, name) = if general {
-        (app.files().general.clone(), "general-settings-backup.json")
+fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        "menu".into()
     } else {
-        (app.files().menus.clone(), "menu-settings-backup.json")
+        trimmed.to_string()
+    }
+}
+
+fn backup(app: &App, general: bool) {
+    let (value, name) = if general {
+        (app.general.borrow().to_value(), "general-settings-backup.json")
+    } else {
+        (app.menus.borrow().to_value(), "menu-settings-backup.json")
     };
     app.flush_settings();
     let options = json!({
@@ -992,7 +1053,7 @@ fn backup(app: &App, general: bool) {
         "filters": [{ "name": "JSON", "extensions": ["json"] }],
     });
     if let Some(target) = dialogs::save_file(owner(app), &options)
-        && let Err(e) = std::fs::copy(&source, &target)
+        && let Err(e) = config::write_json(std::path::Path::new(&target), &value)
     {
         log!("backup failed: {e}");
     }
@@ -1045,8 +1106,9 @@ fn restore(app: &App, general: bool) {
         }
     };
     let result = if general {
-        app.set_general_settings(&GeneralSettings::from_value(&value).to_value(), None);
-        Ok(())
+        GeneralSettings::validate_backup(&value).map(|()| {
+            app.set_general_settings(&GeneralSettings::from_value(&value).to_value(), None);
+        })
     } else {
         MenuSettings::from_value(&value)
             .and_then(|settings| app.set_menu_settings(&settings.to_value(), None))
@@ -1065,8 +1127,9 @@ fn export_menu(app: &App, index: usize) -> bool {
     let Some(menu) = app.menus.borrow().menus.get(index).cloned() else {
         return false;
     };
+    let safe_name = sanitize_filename(menu.root.name());
     let options = json!({
-        "defaultPath": format!("{}.json", menu.root.name()),
+        "defaultPath": format!("{safe_name}.json"),
         "filters": [{ "name": "JSON", "extensions": ["json"] }],
     });
     let Some(path) = dialogs::save_file(owner(app), &options) else {
@@ -1135,19 +1198,17 @@ extern "system" fn settings_wndproc(
             if wparam.0 != 0 {
                 let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
                 if unsafe { IsZoomed(hwnd).as_bool() } {
-                    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-                    let border_x = unsafe {
-                        GetSystemMetricsForDpi(SM_CXFRAME, dpi)
-                            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+                    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+                    let mut mi = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
                     };
-                    let border_y = unsafe {
-                        GetSystemMetricsForDpi(SM_CYFRAME, dpi)
-                            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
-                    };
-                    params.rgrc[0].left += border_x;
-                    params.rgrc[0].top += border_y;
-                    params.rgrc[0].right -= border_x;
-                    params.rgrc[0].bottom -= border_y;
+                    if unsafe { GetMonitorInfoW(monitor, &mut mi).as_bool() } {
+                        params.rgrc[0].left = params.rgrc[0].left.max(mi.rcWork.left);
+                        params.rgrc[0].top = params.rgrc[0].top.max(mi.rcWork.top);
+                        params.rgrc[0].right = params.rgrc[0].right.min(mi.rcWork.right);
+                        params.rgrc[0].bottom = params.rgrc[0].bottom.min(mi.rcWork.bottom);
+                    }
                 }
                 return LRESULT(0);
             }
@@ -1262,5 +1323,12 @@ mod tests {
             item["selectWorkflow"]["actions"][0]["target"],
             r"C:\Tools\Tool.exe"
         );
+    }
+
+    #[test]
+    fn export_filenames_strip_windows_invalid_characters() {
+        assert_eq!(sanitize_filename("Dev: Build/Test?*"), "Dev_ Build_Test__");
+        assert_eq!(sanitize_filename("trailing...  "), "trailing");
+        assert_eq!(sanitize_filename("   "), "menu");
     }
 }

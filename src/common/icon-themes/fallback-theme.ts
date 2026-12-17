@@ -34,7 +34,7 @@ export class FallbackTheme implements IconTheme {
     containerDiv.appendChild(iconDiv);
 
     iconDiv.classList.add('emoji-icon');
-    iconDiv.innerText = '❓';
+    iconDiv.textContent = '❓';
 
     return containerDiv;
   }

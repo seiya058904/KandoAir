@@ -43,6 +43,17 @@ export default class KeyMapper {
     ['/', 'numdiv'],
   ]);
 
+  /** Some DOM names differ from the names used by Electron. */
+  private static readonly nameMap = new Map([
+    ['+', 'Plus'],
+    [' ', 'Space'],
+    ['Enter', 'Return'],
+    ['ArrowUp', 'Up'],
+    ['ArrowDown', 'Down'],
+    ['ArrowLeft', 'Left'],
+    ['ArrowRight', 'Right'],
+  ]);
+
   /** Fallback map from KeyboardEvent.code when an IME intercepts event.key ('Process'). */
   private static codeFallbackMap = new Map([
     ['Space', 'Space'],
@@ -142,18 +153,7 @@ export default class KeyMapper {
       key = this.nameFromCode(event.code) || key;
     }
 
-    // Some DOM names differ from the names used by Electron. We need to map them.
-    const nameMap = new Map([
-      ['+', 'Plus'],
-      [' ', 'Space'],
-      ['Enter', 'Return'],
-      ['ArrowUp', 'Up'],
-      ['ArrowDown', 'Down'],
-      ['ArrowLeft', 'Left'],
-      ['ArrowRight', 'Right'],
-    ]);
-
-    key = nameMap.get(key) || key;
+    key = this.nameMap.get(key) || key;
 
     // We can explicitly bind to numpad keys. We check location property to determine
     // if the key is on the numpad.

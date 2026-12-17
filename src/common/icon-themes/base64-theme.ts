@@ -8,7 +8,6 @@
 // SPDX-FileCopyrightText: Simon Schneegans <code@simonschneegans.de>
 // SPDX-License-Identifier: MIT
 
-import i18next from 'i18next';
 import { IconTheme } from './icon-theme-registry';
 import { toLoadableUrl } from './local-file-url';
 
@@ -17,6 +16,13 @@ import { toLoadableUrl } from './local-file-url';
  * images, file: URI, or URLs directly.
  */
 export class Base64Theme implements IconTheme {
+  private static hintProvider: () => string | undefined = () => undefined;
+
+  /** Attaches the localized hint provider (used by the settings window). */
+  public static setHintProvider(fn: () => string) {
+    Base64Theme.hintProvider = fn;
+  }
+
   /** Returns a human-readable name of the icon theme. */
   get name() {
     return 'Base64 / URL';
@@ -35,6 +41,7 @@ export class Base64Theme implements IconTheme {
 
     const img = document.createElement('img');
     img.src = toLoadableUrl(icon);
+    img.draggable = false;
 
     containerDiv.appendChild(img);
 
@@ -45,9 +52,7 @@ export class Base64Theme implements IconTheme {
   get iconPickerInfo() {
     return {
       type: 'base64' as const,
-      hint: i18next.t('settings.icon-picker-dialog.base64-hint', {
-        link: 'https://www.base64-image.de/',
-      }),
+      hint: Base64Theme.hintProvider(),
     };
   }
 }

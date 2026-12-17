@@ -12,17 +12,31 @@ import { useRef } from 'react';
 import { create } from 'zustand';
 import { current, produce } from 'immer';
 import { temporal } from 'zundo';
-import lodash from 'lodash';
+import isEqual from 'lodash.isequal';
 
-import {
+import pkg from '../../../package.json';
+import type {
   MenuSettings,
-  MENU_SETTINGS_SCHEMA,
   MenuCollection,
   Menu,
   MenuItem,
   SubmenuMenuItem,
   RootMenuItem,
 } from '../../common';
+
+// Default values mirror MENU_SETTINGS_SCHEMA_V2 without bundling Zod into the renderer.
+export const DEFAULT_MENU_SETTINGS: MenuSettings = {
+  version: pkg.version,
+  menus: [],
+  collections: [
+    {
+      name: 'Favorites',
+      icon: 'favorite',
+      iconTheme: 'material-symbols-rounded',
+      tags: ['favs'],
+    },
+  ],
+};
 
 // The menu settings state object allows access, modification, and change notification of
 // the settings stored in the user's menus.json. It uses a temporal store. That means that
@@ -172,7 +186,7 @@ type MenuStateActions = {
 export const useMenuSettings = create<MenuSettings & MenuStateActions>()(
   temporal(
     (set) => ({
-      ...MENU_SETTINGS_SCHEMA.parse({}),
+      ...structuredClone(DEFAULT_MENU_SETTINGS),
 
       addMenu: (tags: string[]) =>
         set(
@@ -231,7 +245,7 @@ export const useMenuSettings = create<MenuSettings & MenuStateActions>()(
         set((state) => ({
           menus: [
             ...state.menus.slice(0, index + 1),
-            lodash.cloneDeep(state.menus[index]),
+            structuredClone(state.menus[index]),
             ...state.menus.slice(index + 1),
           ],
         })),
@@ -292,7 +306,7 @@ export const useMenuSettings = create<MenuSettings & MenuStateActions>()(
           produce((state) => {
             const { parent, item } = getMenuItem(state.menus[menuIndex].root, itemPath);
 
-            if (item.type === 'root') {
+            if (!item || item.type === 'root' || !parent) {
               console.warn(
                 'Duplicating the root item is not supported. This should not happen.'
               );
@@ -300,7 +314,7 @@ export const useMenuSettings = create<MenuSettings & MenuStateActions>()(
               parent.children.splice(
                 itemPath[itemPath.length - 1],
                 0,
-                lodash.cloneDeep(current(item))
+                structuredClone(current(item))
               );
             }
           })
@@ -317,11 +331,21 @@ export const useMenuSettings = create<MenuSettings & MenuStateActions>()(
             const fromMenu = state.menus[fromMenuIndex];
             const toMenu = state.menus[toMenuIndex];
 
+            if (!fromMenu || !toMenu || toPath.length === 0) {
+              console.warn('Invalid source or target menu. Cannot move item.');
+              return;
+            }
+
             const {
               item: fromItem,
               index: fromIndex,
               parent: fromParent,
             } = getMenuItem(fromMenu.root, fromPath);
+
+            if (!fromItem) {
+              console.warn('Invalid source menu item. Cannot move item.');
+              return;
+            }
 
             if (fromItem.type === 'root') {
               console.warn(
@@ -332,19 +356,22 @@ export const useMenuSettings = create<MenuSettings & MenuStateActions>()(
 
             const toSubmenuPath = toPath.slice(0, toPath.length - 1);
             let toIndex = toPath[toPath.length - 1];
-            const toSubmenu = getMenuItem(toMenu.root, toSubmenuPath)
-              .item as SubmenuMenuItem;
+            const toTarget = getMenuItem(toMenu.root, toSubmenuPath).item;
+            const toSubmenu =
+              toTarget && (toTarget.type === 'root' || toTarget.type === 'submenu')
+                ? toTarget
+                : null;
+
+            // Check if the source and target locations exist before indexing into them.
+            if (!fromParent || fromIndex === null || !toSubmenu) {
+              console.warn('Invalid source or target menu. Cannot move item.');
+              return;
+            }
 
             // If the last index is -1, we want to insert the item at the end of the
             // children array of the submenu.
             if (toIndex === -1) {
               toIndex = toSubmenu.children.length;
-            }
-
-            // Check if the source and target menus exist.
-            if (!fromItem || !fromParent || !toSubmenu) {
-              console.warn('Invalid source or target menu. Cannot move item.');
-              return;
             }
 
             fromParent.children.splice(fromIndex, 1);
@@ -402,7 +429,7 @@ export const useMenuSettings = create<MenuSettings & MenuStateActions>()(
         ),
     }),
     {
-      equality: lodash.isEqual,
+      equality: isEqual,
     }
   )
 );
@@ -421,7 +448,7 @@ export function useMappedMenuProperties<U>(mapFn: (menu: Menu) => U): U[] {
   return useMenuSettings((state) => {
     const changed =
       state.menus.length !== lastMenus.current.length ||
-      state.menus.some((item, i) => !lodash.isEqual(mapFn(item), lastMapped.current[i]));
+      state.menus.some((item, i) => !isEqual(mapFn(item), lastMapped.current[i]));
 
     if (!changed) {
       return lastMapped.current;
@@ -450,9 +477,7 @@ export function useMappedCollectionProperties<U>(
   return useMenuSettings((state) => {
     const changed =
       state.collections.length !== lastCollections.current.length ||
-      state.collections.some(
-        (item, i) => !lodash.isEqual(mapFn(item), lastMapped.current[i])
-      );
+      state.collections.some((item, i) => !isEqual(mapFn(item), lastMapped.current[i]));
 
     if (!changed) {
       return lastMapped.current;
@@ -480,16 +505,19 @@ function getMenuItem(
   root: RootMenuItem,
   itemPath: number[]
 ): {
-  item: MenuItem;
+  item: MenuItem | undefined;
   index: number | null;
   parent: SubmenuMenuItem | RootMenuItem | null;
 } {
-  let item: MenuItem = root;
-  let index = null;
+  let item: MenuItem | undefined = root;
+  let index: number | null = null;
   let parent: RootMenuItem | SubmenuMenuItem | null = null;
 
   for (let i = 0; i < itemPath.length; i++) {
-    parent = item as SubmenuMenuItem;
+    if (!item || (item.type !== 'root' && item.type !== 'submenu')) {
+      return { item: undefined, index: null, parent: null };
+    }
+    parent = item;
     index = itemPath[i];
     item = parent.children[index];
   }

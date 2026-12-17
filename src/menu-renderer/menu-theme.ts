@@ -48,6 +48,9 @@ export class MenuTheme {
   /** Incremented on each theme load to bypass WebView2 stylesheet caching on reload. */
   private loadGeneration = 0;
 
+  /** Maps each created menu-node element to its theme layer divs without querySelector. */
+  private itemLayers = new WeakMap<HTMLElement, HTMLElement[]>();
+
   /**
    * Creates a new MenuTheme. This will register the custom CSS properties used by the
    * theme. These properties may change each frame, which is very expensive if the values
@@ -150,10 +153,11 @@ export class MenuTheme {
     }
     this.appliedColorVars = [];
 
-    // Remove any old theme first.
+    // Keep any previous theme stylesheet active until the new one loads to avoid a flash
+    // of unstyled nodes during live theme switches.
     const oldTheme = document.getElementById('kando-menu-theme');
     if (oldTheme) {
-      oldTheme.remove();
+      oldTheme.removeAttribute('id');
     }
 
     // Then add the new theme.
@@ -164,6 +168,11 @@ export class MenuTheme {
     link.href = `${description.directory}/${encodeURIComponent(description.id)}/theme.css?v=${this.loadGeneration}`;
     link.type = 'text/css';
     link.id = 'kando-menu-theme';
+    if (oldTheme) {
+      const cleanupOld = () => oldTheme.remove();
+      link.addEventListener('load', cleanupOld, { once: true });
+      link.addEventListener('error', cleanupOld, { once: true });
+    }
     head.appendChild(link);
 
     // Register the colors as CSS properties.
@@ -208,6 +217,7 @@ export class MenuTheme {
     nodeDiv.dataset.name = item.name;
 
     // Iterate over the layers back to front to get the right stacking order.
+    const layerDivs: HTMLElement[] = [];
     for (let i = this.description.layers.length - 1; i >= 0; i--) {
       const layer = this.description.layers[i];
       const layerDiv = document.createElement('div');
@@ -222,7 +232,7 @@ export class MenuTheme {
             quickSelectKeySymbol
           );
         } else {
-          layerDiv.innerText = item.name;
+          layerDiv.textContent = item.name;
         }
       } else if (layer.content === 'icon') {
         const icon = IconThemeRegistry.getInstance().createIcon(
@@ -237,15 +247,17 @@ export class MenuTheme {
           settings.drawQuickSelectKey &&
           (item.type == 'button' || item.type == 'submenu')
         ) {
-          layerDiv.innerText = quickSelectKeySymbol;
+          layerDiv.textContent = quickSelectKeySymbol;
         } else {
           continue;
         }
       }
 
+      layerDivs.push(layerDiv);
       nodeDiv.appendChild(layerDiv);
     }
 
+    this.itemLayers.set(nodeDiv, layerDivs);
     return nodeDiv;
   }
 
@@ -271,6 +283,10 @@ export class MenuTheme {
   public setChildProperties(item: RenderedMenuItem, pointerAngle: number) {
     let angleDiff = Math.abs(item.renderData.computedAngle - pointerAngle) % 360;
     angleDiff = Math.min(angleDiff, 360 - angleDiff);
+    if (item.renderData.lastAngleDiff === angleDiff) {
+      return;
+    }
+    item.renderData.lastAngleDiff = angleDiff;
     item.renderData.nodeDiv.style.setProperty('--angle-diff', angleDiff.toString());
   }
 
@@ -304,37 +320,61 @@ export class MenuTheme {
     }
 
     if (!item.renderData.layerDivs) {
-      item.renderData.layerDivs = [];
-      for (const layer of this.description.layers) {
-        const div = item.renderData.nodeDiv.querySelector(
-          `:scope > .${layer.class}`
-        ) as HTMLElement | null;
-        if (div) {
-          item.renderData.layerDivs.push(div);
+      const cachedLayers = this.itemLayers.get(item.renderData.nodeDiv);
+      if (cachedLayers) {
+        item.renderData.layerDivs = cachedLayers;
+      } else {
+        item.renderData.layerDivs = [];
+        for (const layer of this.description.layers) {
+          const div = item.renderData.nodeDiv.querySelector(
+            `:scope > .${layer.class}`
+          ) as HTMLElement | null;
+          if (div) {
+            item.renderData.layerDivs.push(div);
+          }
         }
       }
     }
 
-    for (const div of item.renderData.layerDivs) {
-      if (pointerAngle != null) {
-        div.style.setProperty('--pointer-angle', pointerAngle + 'deg');
-      }
+    const writePointer =
+      pointerAngle != null && pointerAngle !== item.renderData.lastWrittenPointerAngle;
+    const writeHover =
+      hoverAngle != null && hoverAngle !== item.renderData.lastWrittenHoverAngle;
+    const writeHoveredChild =
+      hoverAngle != null &&
+      !parentHovered &&
+      hoverAngle !== item.renderData.lastWrittenHoveredChildAngle;
 
-      if (hoverAngle != null) {
-        div.style.setProperty('--hover-angle', hoverAngle + 'deg');
+    if (writePointer || writeHover || writeHoveredChild) {
+      const pointerVal = writePointer ? pointerAngle + 'deg' : '';
+      const hoverVal = writeHover || writeHoveredChild ? hoverAngle + 'deg' : '';
 
-        if (!parentHovered) {
-          div.style.setProperty('--hovered-child-angle', hoverAngle + 'deg');
+      for (const div of item.renderData.layerDivs) {
+        if (writePointer) {
+          div.style.setProperty('--pointer-angle', pointerVal);
+        }
+
+        if (writeHover) {
+          div.style.setProperty('--hover-angle', hoverVal);
+        }
+
+        if (writeHoveredChild) {
+          div.style.setProperty('--hovered-child-angle', hoverVal);
         }
       }
     }
 
     if (pointerAngle != null) {
       item.renderData.lastPointerAngle = pointerAngle;
+      item.renderData.lastWrittenPointerAngle = pointerAngle;
     }
 
     if (hoverAngle != null) {
       item.renderData.lastHoveredChildAngle = hoverAngle;
+      item.renderData.lastWrittenHoverAngle = hoverAngle;
+      if (!parentHovered) {
+        item.renderData.lastWrittenHoveredChildAngle = hoverAngle;
+      }
     }
   }
 

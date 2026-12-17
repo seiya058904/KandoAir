@@ -246,23 +246,30 @@ export default function MenuConditions() {
                 type="number"
                 value={value}
                 onBlur={() => {
+                  const parseBound = (raw: string) => {
+                    if (raw.trim() === '') {
+                      return undefined;
+                    }
+                    const parsed = Number.parseInt(raw, 10);
+                    return Number.isFinite(parsed) ? parsed : undefined;
+                  };
+
                   editMenu(selectedMenu, (menu) => {
                     menu.conditions = menu.conditions || {};
+                    const xMin = parseBound(screenMinX);
+                    const yMin = parseBound(screenMinY);
+                    const xMax = parseBound(screenMaxX);
+                    const yMax = parseBound(screenMaxY);
 
                     if (
-                      screenMinX === '' &&
-                      screenMinY === '' &&
-                      screenMaxX === '' &&
-                      screenMaxY === ''
+                      xMin === undefined &&
+                      yMin === undefined &&
+                      xMax === undefined &&
+                      yMax === undefined
                     ) {
                       delete menu.conditions.screenArea;
                     } else {
-                      menu.conditions.screenArea = {
-                        xMin: screenMinX === '' ? undefined : parseInt(screenMinX, 10),
-                        yMin: screenMinY === '' ? undefined : parseInt(screenMinY, 10),
-                        xMax: screenMaxX === '' ? undefined : parseInt(screenMaxX, 10),
-                        yMax: screenMaxY === '' ? undefined : parseInt(screenMaxY, 10),
-                      };
+                      menu.conditions.screenArea = { xMin, yMin, xMax, yMax };
                     }
                     return menu;
                   });

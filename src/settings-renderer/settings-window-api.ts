@@ -13,6 +13,9 @@ import { hostBridge } from '../common/host-bridge';
 import { COMMON_WINDOW_API } from '../common/common-window-api';
 import {
   BackendInfo,
+  GeneralSettings,
+  IconThemesInfo,
+  MenuSettings,
   MenuThemeDescription,
   SoundThemeDescription,
   VersionInfo,
@@ -22,12 +25,34 @@ import {
   SettingsWindowSidebarWidths,
 } from '../common';
 
+/** Startup payload returned by a single `settings-window.bootstrap` IPC round-trip. */
+export type SettingsBootstrapData = {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly locales: { current: string; data: any; fallbackLng: any };
+  readonly generalSettings: GeneralSettings;
+  readonly menuSettings: MenuSettings;
+  readonly darkMode: boolean;
+  readonly backendInfo: BackendInfo;
+  readonly versionInfo: VersionInfo;
+  readonly activeMenuTheme: MenuThemeDescription;
+  readonly selectedMenu: number;
+  readonly sidebarWidths: SettingsWindowSidebarWidths;
+  readonly iconThemes: IconThemesInfo;
+  readonly isMaximized: boolean;
+  readonly hasSimpleIcons: boolean;
+};
+
 /**
  * These functions are available in the settings window's renderer process. They are
  * available on the window object as `window.settingsAPI.<method>`. In addition, the
  * common window API functions are also be available as `window.commonAPI.<method>`.
  */
 export const SETTINGS_WINDOW_API = {
+  /** Fetches all startup state needed by the settings window in a single IPC call. */
+  bootstrap: (): Promise<SettingsBootstrapData> => {
+    return hostBridge.invoke('settings-window.bootstrap');
+  },
+
   /**
    * This will be called by the renderer process when it is fully loaded. This is used to
    * notify the host process that the renderer process is ready to receive messages.

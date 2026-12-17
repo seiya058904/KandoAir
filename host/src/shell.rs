@@ -4,6 +4,7 @@
 //! Small wrappers around Windows shell and system APIs.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, GlobalFree, HANDLE, HWND,
@@ -69,12 +70,15 @@ fn uwp_child_pid(frame_hwnd: HWND, host_pid: u32) -> Option<u32> {
     search.found_pid
 }
 
-/// The executable file name (e.g. `notepad.exe`) and the title of a window.
-pub fn window_app_and_title(hwnd: HWND) -> (String, String) {
+/// The title of a window.
+pub fn window_title(hwnd: HWND) -> String {
     let mut title = [0u16; 512];
     let len = unsafe { GetWindowTextW(hwnd, &mut title) };
-    let title = String::from_utf16_lossy(&title[..len.max(0) as usize]);
+    String::from_utf16_lossy(&title[..len.max(0) as usize])
+}
 
+/// The executable file name (e.g. `notepad.exe`) of a window.
+pub fn window_app(hwnd: HWND) -> String {
     let mut pid = 0u32;
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -96,7 +100,12 @@ pub fn window_app_and_title(hwnd: HWND) -> (String, String) {
     {
         app = child_app;
     }
-    (app, title)
+    app
+}
+
+/// The executable file name (e.g. `notepad.exe`) and the title of a window.
+pub fn window_app_and_title(hwnd: HWND) -> (String, String) {
+    (window_app(hwnd), window_title(hwnd))
 }
 
 fn process_image_path(pid: u32) -> Option<String> {
@@ -140,9 +149,10 @@ fn token_is_elevated(process: HANDLE) -> bool {
     }
 }
 
-/// Whether the current process runs elevated.
+/// Whether the current process runs elevated (cached for the process lifetime).
 pub fn current_process_elevated() -> bool {
-    token_is_elevated(unsafe { GetCurrentProcess() })
+    static ELEVATED: OnceLock<bool> = OnceLock::new();
+    *ELEVATED.get_or_init(|| token_is_elevated(unsafe { GetCurrentProcess() }))
 }
 
 /// Whether the process owning the window runs elevated. Simulated input to such windows
@@ -388,27 +398,26 @@ pub fn focus_matching_window(app_name: Option<&str>, window_name: Option<&str>) 
                 }
             }
         }
-        let (app, title) = window_app_and_title(hwnd);
-        if app.is_empty() && title.is_empty() {
+        let title = window_title(hwnd);
+        // Check title filters before calling OpenProcess to avoid unnecessary kernel calls.
+        if let Some(win_filter) = &search.win_filter {
+            if !win_filter.matches(&title) {
+                return BOOL(1);
+            }
+        } else if title.is_empty() {
+            // Skip hidden/zero-title Chromium/Electron helper windows when matching by app only.
             return BOOL(1);
         }
-        // Skip hidden/zero-title Chromium/Electron helper windows when matching by app only.
-        if search.win_filter.is_none() && title.is_empty() {
+        if let Some(app_filter) = &search.app_filter {
+            let app = window_app(hwnd);
+            if app.is_empty() || !app_filter.matches(&app) {
+                return BOOL(1);
+            }
+        } else if title.is_empty() {
             return BOOL(1);
         }
-        let app_ok = search
-            .app_filter
-            .as_ref()
-            .is_none_or(|p| p.matches(&app));
-        let win_ok = search
-            .win_filter
-            .as_ref()
-            .is_none_or(|p| p.matches(&title));
-        if app_ok && win_ok {
-            search.found = Some(hwnd);
-            return BOOL(0);
-        }
-        BOOL(1)
+        search.found = Some(hwnd);
+        BOOL(0)
     }
 
     let mut search = Search {
@@ -489,15 +498,18 @@ pub fn dark_mode() -> bool {
     .unwrap_or(false)
 }
 
-/// The Windows build number, e.g. 22631.
+/// The Windows build number, e.g. 22631 (cached for the process lifetime).
 pub fn windows_build() -> u32 {
-    registry_string(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-        "CurrentBuildNumber",
-    )
-    .and_then(|s| s.parse().ok())
-    .unwrap_or(0)
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        registry_string(
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "CurrentBuildNumber",
+        )
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+    })
 }
 
 /// Expands environment variables like `%USERPROFILE%`.

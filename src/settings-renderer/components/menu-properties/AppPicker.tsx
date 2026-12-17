@@ -68,6 +68,8 @@ export default function AppPicker(props: Props) {
   const [filterTerm, setFilterTerm] = React.useState('');
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const installedApps = useAppState((state) => state.installedApps);
+  const installedAppsLoading = useAppState((state) => state.installedAppsLoading);
+  const loadInstalledApps = useAppState((state) => state.loadInstalledApps);
   const { onSelect, onClose, isVisible } = props;
 
   // Filter the installed apps based on the search term.
@@ -96,14 +98,15 @@ export default function AppPicker(props: Props) {
     [filteredApps, value?.id, confirmApp]
   );
 
-  // Reset state and auto-focus search when the modal is shown.
+  // Reset state, lazily enumerate installed apps, and auto-focus search on open.
   React.useEffect(() => {
     if (isVisible) {
       setValue(null);
       setFilterTerm('');
+      void loadInstalledApps();
       setTimeout(() => searchInputRef.current?.focus(), 0);
     }
-  }, [isVisible]);
+  }, [isVisible, loadInstalledApps]);
 
   return (
     <Modal
@@ -145,7 +148,9 @@ export default function AppPicker(props: Props) {
             }}
           />
         </div>
-        <div className={classes.listWrapper}>
+        <div
+          aria-busy={installedAppsLoading && filteredApps.length === 0 ? true : undefined}
+          className={classes.listWrapper}>
           {props.isVisible ? (
             <FixedSizeList
               height={320}

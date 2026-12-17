@@ -4,6 +4,7 @@
 import { expect } from 'chai';
 
 import { Vec2 } from '../src/common';
+import { GestureDetector } from '../src/menu-renderer/input-methods/gesture-detector';
 import { PointerInput } from '../src/menu-renderer/input-methods/pointer-input';
 import { ButtonState, InputState } from '../src/menu-renderer/input-methods/input-method';
 
@@ -64,5 +65,38 @@ describe('Menu pointer input', () => {
     pointer.onHideMenu();
     pointer.onPointerUpEvent(mouse(350, 300));
     expect(selections).to.have.lengthOf(0);
+  });
+
+  it('ignores keyup events after hiding even with triggerCenterClickOnKeyRelease', () => {
+    const { pointer, selections } = openMenu();
+    pointer.enableTurboMode = true;
+    pointer.triggerCenterClickOnKeyRelease = true;
+    pointer.onHideMenu();
+    pointer.onKeyUpEvent({
+      key: 'a',
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+    } as KeyboardEvent);
+    expect(selections).to.have.lengthOf(0);
+  });
+
+  it('resets fixedStrokeLength gestures cleanly at idealCoords without overshoot carry-over', () => {
+    const detector = new GestureDetector();
+    detector.centerDeadZone = 50;
+    detector.fixedStrokeLength = 50;
+    const emitted: Vec2[] = [];
+    detector.on('selection', (coords: Vec2) => emitted.push(coords));
+
+    detector.onMotionEvent({ x: 0, y: 0 });
+    detector.onMotionEvent({ x: 250, y: 0 });
+    // This triggers the first selection at (100, 0) and must not overwrite strokeEnd with (260, 0).
+    detector.onMotionEvent({ x: 260, y: 0 });
+    expect(emitted).to.deep.equal([{ x: 100, y: 0 }]);
+
+    // A tiny move near (100, 0) must not immediately trigger a second selection.
+    detector.onMotionEvent({ x: 110, y: 0 });
+    expect(emitted).to.have.lengthOf(1);
   });
 });

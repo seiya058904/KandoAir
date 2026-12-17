@@ -59,34 +59,74 @@ export default function Popover(props: Props) {
       return;
     }
 
-    // Position the popover above or below the target element.
-    const triangleSize = 10;
-    const windowPadding = 10;
-    const targetRect = popoverTarget.current.getBoundingClientRect();
-    const contentRect = popoverContent.current.getBoundingClientRect();
-    const xDiff = targetRect.left - contentRect.width / 2 + targetRect.width / 2;
+    // Position the popover above or below the target element, flipping vertically when
+    // there is not enough viewport room and re-clamping whenever lazy content resizes.
+    const updatePosition = () => {
+      if (!popoverContent.current || !popoverTarget.current || !popoverTriangle.current) {
+        return;
+      }
 
-    // Clamp to window bounds left and right.
-    const clampedXDiff = Math.max(
-      windowPadding,
-      Math.min(window.innerWidth - contentRect.width - windowPadding, xDiff)
-    );
+      const triangleSize = 10;
+      const windowPadding = 10;
+      const targetRect = popoverTarget.current.getBoundingClientRect();
+      const contentRect = popoverContent.current.getBoundingClientRect();
+      const xDiff = targetRect.left - contentRect.width / 2 + targetRect.width / 2;
 
-    let yDiff = 0;
+      // Clamp to window bounds left and right.
+      const clampedXDiff = Math.max(
+        windowPadding,
+        Math.min(window.innerWidth - contentRect.width - windowPadding, xDiff)
+      );
 
-    if (position === 'bottom') {
-      yDiff = targetRect.bottom + triangleSize;
-      popoverTriangle.current.classList.add(classes.top);
-      popoverTriangle.current.classList.remove(classes.bottom);
-    } else {
-      yDiff = targetRect.top - contentRect.height - triangleSize;
-      popoverTriangle.current.classList.add(classes.bottom);
-      popoverTriangle.current.classList.remove(classes.top);
-    }
+      const spaceAbove = targetRect.top - windowPadding;
+      const spaceBelow = window.innerHeight - targetRect.bottom - windowPadding;
+      const neededHeight = contentRect.height + triangleSize;
 
-    popoverContent.current.style.top = `${yDiff}px`;
-    popoverContent.current.style.left = `${clampedXDiff}px`;
-    popoverTriangle.current.style.left = `${contentRect.width / 2 - triangleSize + xDiff - clampedXDiff}px`;
+      let effectivePosition = position ?? 'top';
+      if (
+        effectivePosition === 'bottom' &&
+        spaceBelow < neededHeight &&
+        spaceAbove > spaceBelow
+      ) {
+        effectivePosition = 'top';
+      } else if (
+        effectivePosition === 'top' &&
+        spaceAbove < neededHeight &&
+        spaceBelow > spaceAbove
+      ) {
+        effectivePosition = 'bottom';
+      }
+
+      let yDiff = 0;
+      if (effectivePosition === 'bottom') {
+        yDiff = targetRect.bottom + triangleSize;
+        popoverTriangle.current.classList.add(classes.top);
+        popoverTriangle.current.classList.remove(classes.bottom);
+      } else {
+        yDiff = targetRect.top - contentRect.height - triangleSize;
+        popoverTriangle.current.classList.add(classes.bottom);
+        popoverTriangle.current.classList.remove(classes.top);
+      }
+
+      const maxY = Math.max(
+        windowPadding,
+        window.innerHeight - contentRect.height - windowPadding
+      );
+      yDiff = Math.max(windowPadding, Math.min(maxY, yDiff));
+
+      popoverContent.current.style.top = `${yDiff}px`;
+      popoverContent.current.style.left = `${clampedXDiff}px`;
+      popoverTriangle.current.style.left = `${contentRect.width / 2 - triangleSize + xDiff - clampedXDiff}px`;
+    };
+
+    updatePosition();
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(updatePosition)
+        : undefined;
+    resizeObserver?.observe(popoverContent.current);
+    window.addEventListener('resize', updatePosition);
 
     // Set the flag if the pointer down occurred outside the popover and target.
     const handlePointerDown = (event: PointerEvent) => {
@@ -149,6 +189,8 @@ export default function Popover(props: Props) {
     const currentPopoverContent = popoverContent.current;
 
     return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', updatePosition);
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('pointerup', handleClick);
       document.removeEventListener('keydown', handleKeyDown);

@@ -15,7 +15,7 @@ import * as classes from './PreviewFooter.module.scss';
 
 import FooterButton from './FooterButton';
 
-import { ActionTypeRegistry, ACTION_TYPES } from '../../../common';
+import { ActionTypeRegistry, ACTION_TYPES } from '../../../common/action-type-registry';
 import { useAppState, useMenuSettings } from '../../state';
 
 /**

@@ -21,7 +21,7 @@ pub const APP_HOST: &str = "app.kandoair.example";
 pub const USER_HOST: &str = "user.kandoair.example";
 /// The virtual host whose requests are answered by the host (generated app icons).
 pub const SYS_HOST: &str = "sys.kandoair.example";
-const TRANSPARENT: COREWEBVIEW2_COLOR = COREWEBVIEW2_COLOR {
+pub const TRANSPARENT: COREWEBVIEW2_COLOR = COREWEBVIEW2_COLOR {
     A: 0,
     R: 0,
     G: 0,
@@ -62,7 +62,7 @@ pub fn create_environment(
 pub fn create_controller(
     environment: &ICoreWebView2Environment,
     hwnd: HWND,
-    transparent: bool,
+    initial_background: Option<COREWEBVIEW2_COLOR>,
     done: impl FnOnce(windows::core::Result<ICoreWebView2Controller>) + 'static,
 ) -> windows::core::Result<()> {
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
@@ -73,13 +73,14 @@ pub fn create_controller(
     ));
 
     unsafe {
-        // Set transparency before the first compositor surface is created. Older
-        // runtimes fall back to the setting applied after controller creation.
-        if transparent
+        // Set the background color before the first compositor surface is created so
+        // transparent and dark windows never flash white. Older runtimes fall back to
+        // applying the background after controller creation.
+        if let Some(background) = initial_background
             && let Ok(environment10) = environment.cast::<ICoreWebView2Environment10>()
             && let Ok(options) = environment10.CreateCoreWebView2ControllerOptions()
             && let Ok(options3) = options.cast::<ICoreWebView2ControllerOptions3>()
-            && options3.SetDefaultBackgroundColor(TRANSPARENT).is_ok()
+            && options3.SetDefaultBackgroundColor(background).is_ok()
         {
             return environment10.CreateCoreWebView2ControllerWithOptions(hwnd, &options, &handler);
         }
@@ -93,8 +94,8 @@ pub struct ConfigureOptions<'a> {
     pub app_folder: &'a Path,
     /// Folder which is served at `https://user.kandoair.example/`.
     pub user_folder: &'a Path,
-    /// Whether the page background should be transparent.
-    pub transparent: bool,
+    /// Default background color for the page (fallback for runtimes without ControllerOptions3).
+    pub background: Option<COREWEBVIEW2_COLOR>,
     /// Whether `app-region: drag` areas should move the window.
     pub non_client_regions: bool,
 }
@@ -134,9 +135,10 @@ pub fn configure(
             s.SetIsNonClientRegionSupportEnabled(true)?;
         }
 
-        if options.transparent {
-            let controller2 = controller.cast::<ICoreWebView2Controller2>()?;
-            controller2.SetDefaultBackgroundColor(TRANSPARENT)?;
+        if let Some(background) = options.background
+            && let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>()
+        {
+            controller2.SetDefaultBackgroundColor(background)?;
         }
 
         let webview3 = webview.cast::<ICoreWebView2_3>()?;
@@ -213,6 +215,14 @@ pub fn on_message(
     unsafe { webview.add_WebMessageReceived(&callback, &mut token) }
 }
 
+fn is_external_url(uri: &str) -> bool {
+    let prefix_eq = |prefix: &str| {
+        uri.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    prefix_eq("http://") || prefix_eq("https://") || prefix_eq("mailto:")
+}
+
 /// Keeps the web view on the bundled pages: other navigations are cancelled and handed
 /// to `open_external` (which opens them in the default browser), as are new windows.
 pub fn guard_navigation(
@@ -230,10 +240,7 @@ pub fn guard_navigation(
             let uri = take_pwstr(uri);
             if !is_app_url(&uri) {
                 args.SetCancel(true)?;
-                if uri.starts_with("http://")
-                    || uri.starts_with("https://")
-                    || uri.starts_with("mailto:")
-                {
+                if is_external_url(&uri) {
                     external(uri);
                 }
             }
@@ -250,10 +257,7 @@ pub fn guard_navigation(
             args.Uri(&mut uri)?;
             let uri = take_pwstr(uri);
             args.SetHandled(true)?;
-            if uri.starts_with("http://")
-                || uri.starts_with("https://")
-                || uri.starts_with("mailto:")
-            {
+            if is_external_url(&uri) {
                 open_external(uri);
             }
         }
@@ -303,4 +307,19 @@ pub fn is_app_url(url: &str) -> bool {
 /// Returns the URL of a page of the bundled frontend.
 pub fn app_url(page: &str) -> String {
     format!("https://{APP_HOST}/{page}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_urls_match_case_insensitively() {
+        assert!(is_external_url("https://example.com"));
+        assert!(is_external_url("HTTPS://EXAMPLE.COM"));
+        assert!(is_external_url("HtTp://example.com"));
+        assert!(is_external_url("MAILTO:user@example.com"));
+        assert!(!is_external_url("javascript:alert(1)"));
+        assert!(!is_external_url("file:///C:/Windows/win.ini"));
+    }
 }

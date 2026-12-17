@@ -21,6 +21,7 @@ import { Button, Modal } from '../common';
 
 import * as classes from './ScreenPositionPicker.module.scss';
 import { Vec2 } from '../../../common';
+import { clamp } from '../../../common/math';
 import { IoAdd } from 'react-icons/io5';
 
 type Props = {
@@ -77,8 +78,19 @@ export default function ScreenPositionPicker(props: Props) {
               data-tooltip-id="main-tooltip"
               onDragEnd={() => {
                 window.settingsAPI.getWMInfo().then((info) => {
-                  const x = (info.pointerX - info.workArea.x) / info.workArea.width;
-                  const y = (info.pointerY - info.workArea.y) / info.workArea.height;
+                  if (info.workArea.width <= 0 || info.workArea.height <= 0) {
+                    return;
+                  }
+                  const x = clamp(
+                    (info.pointerX - info.workArea.x) / info.workArea.width,
+                    0,
+                    1
+                  );
+                  const y = clamp(
+                    (info.pointerY - info.workArea.y) / info.workArea.height,
+                    0,
+                    1
+                  );
                   setNewPosition({ x, y });
                 });
               }}>

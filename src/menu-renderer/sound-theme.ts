@@ -93,7 +93,8 @@ export class SoundTheme {
       return;
     }
 
-    const src = `${this.description.directory}/${encodeURIComponent(this.description.id)}/${sound.file}?v=${this.reloadCounter}`;
+    const encodedFile = sound.file.split('/').map(encodeURIComponent).join('/');
+    const src = `${this.description.directory}/${encodeURIComponent(this.description.id)}/${encodedFile}?v=${this.reloadCounter}`;
     const minRate = sound.minPitch ?? 1;
     const maxRate = sound.maxPitch ?? 1;
     const rate =

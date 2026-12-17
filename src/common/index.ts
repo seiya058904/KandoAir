@@ -8,12 +8,11 @@
 // SPDX-FileCopyrightText: Simon Schneegans <code@simonschneegans.de>
 // SPDX-License-Identifier: MIT
 
-export * from './settings-schemata';
+export type * from './settings-schemata';
 export * from './typed-event-emitter';
-export * from './action-type-registry';
 export * from './shortcut';
 
-import { Menu } from './settings-schemata';
+import type { Menu } from './settings-schemata';
 
 /**
  * A simple 2D vector.

@@ -8,6 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Once;
 
 use webview2_com::TrySuspendCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -123,6 +124,10 @@ pub struct MenuWindow {
     pub webview: RefCell<Option<ICoreWebView2>>,
     /// True while a menu is shown (also during the fade-out animation).
     pub visible: Cell<bool>,
+    /// Tracks `ICoreWebView2Controller::IsVisible`. Kept `true` across brief hidden
+    /// intervals so warm opens reuse the live compositor surface, then cleared right
+    /// before idle suspension.
+    webview_visible: Cell<bool>,
     /// The window which was in the foreground when the menu was opened.
     pub previous_foreground: Cell<HWND>,
     suspension: Cell<Suspension>,
@@ -130,6 +135,8 @@ pub struct MenuWindow {
     /// redundant resizes while still adapting to DPI changes.
     last_geometry: Cell<Option<(RECT, u64)>>,
 }
+
+static REGISTER_MENU_CLASS: Once = Once::new();
 
 const CLASS_NAME: windows::core::PCWSTR = w!("KandoAirMenuWindow");
 
@@ -142,19 +149,23 @@ fn extended_style(keep_input_focus: bool) -> WINDOW_EX_STYLE {
 }
 
 impl MenuWindow {
-    /// Creates the (hidden) menu window.
+    /// Creates the (hidden) menu window. It starts at 1x1 so Chromium does not allocate a
+    /// full-screen compositor surface until a menu is actually opened for the first time.
     pub fn create(wndproc: WNDPROC, keep_input_focus: bool, id: u64) -> windows::core::Result<MenuWindow> {
         unsafe {
             let instance = GetModuleHandleW(None)?;
-            let class = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: wndproc,
-                hInstance: instance.into(),
-                hCursor: LoadCursorW(None, IDC_ARROW)?,
-                lpszClassName: CLASS_NAME,
-                ..Default::default()
-            };
-            RegisterClassExW(&class);
+            let cursor = LoadCursorW(None, IDC_ARROW)?;
+            REGISTER_MENU_CLASS.call_once(|| {
+                let class = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: wndproc,
+                    hInstance: instance.into(),
+                    hCursor: cursor,
+                    lpszClassName: CLASS_NAME,
+                    ..Default::default()
+                };
+                RegisterClassExW(&class);
+            });
 
             let hwnd = CreateWindowExW(
                 extended_style(keep_input_focus),
@@ -177,6 +188,7 @@ impl MenuWindow {
                 controller: RefCell::new(None),
                 webview: RefCell::new(None),
                 visible: Cell::new(false),
+                webview_visible: Cell::new(false),
                 previous_foreground: Cell::new(HWND::default()),
                 suspension: Cell::new(Suspension::Awake),
                 last_geometry: Cell::new(None),
@@ -239,28 +251,41 @@ impl MenuWindow {
         }
     }
 
+    /// Updates `ICoreWebView2Controller::IsVisible` only when the state actually changes.
+    pub fn set_webview_visible(&self, visible: bool) {
+        if self.webview_visible.get() == visible {
+            return;
+        }
+        if let Some(controller) = self.controller() {
+            unsafe {
+                let _ = controller.SetIsVisible(visible);
+            }
+            self.webview_visible.set(visible);
+        }
+    }
+
+    /// Wakes a suspended renderer and ensures its WebView2 controller is visible so the
+    /// compositor surface warms up in parallel with host-side preparation.
+    pub fn wake(&self) -> bool {
+        let resumed = self.resume();
+        let became_visible = !self.webview_visible.get();
+        self.set_webview_visible(true);
+        resumed || became_visible
+    }
+
     /// Moves the window over the work area, makes the web view visible and activates the
     /// window. The show-menu message should be posted to the page right before.
     pub fn show(&self, keep_input_focus: bool) {
         self.visible.set(true);
+        self.set_webview_visible(true);
         let controller = self.controller();
         unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-            );
-            if let Some(controller) = &controller {
-                let _ = controller.SetIsVisible(true);
-            }
+            let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
             if keep_input_focus {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            } else {
-                let _ = ShowWindow(self.hwnd, SW_SHOW);
+                flags |= SWP_NOACTIVATE;
+            }
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            if !keep_input_focus {
                 let _ = SetForegroundWindow(self.hwnd);
                 let _ = SetFocus(Some(self.hwnd));
                 if let Some(controller) = &controller {
@@ -271,19 +296,26 @@ impl MenuWindow {
     }
 
     /// Hides the window and optionally returns the input focus to the window which was in
-    /// the foreground when the menu was opened.
+    /// the foreground when the menu was opened. The WebView2 controller stays visible for a
+    /// brief warm window (`TIMER_MENU_RELEASE_SURFACE`) so immediate re-opens reuse its live
+    /// compositor surface, then clears `IsVisible` ahead of `TrySuspend` so Chromium can
+    /// reclaim compositor tiles and VRAM before freezing.
     pub fn hide(&self, restore_focus: bool) {
         self.visible.set(false);
-        let controller = self.controller();
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
-            if let Some(controller) = &controller {
-                let _ = controller.SetIsVisible(false);
-            }
             let previous = self.previous_foreground.get();
             if restore_focus && !previous.is_invalid() && IsWindow(Some(previous)).as_bool() {
                 let _ = SetForegroundWindow(previous);
             }
+        }
+    }
+
+    /// Clears `IsVisible` on a hidden menu window ahead of idle suspension so WebView2's
+    /// compositor evicts offscreen tiles and VRAM before `TrySuspend` freezes the renderer.
+    pub fn release_hidden_surface(&self) {
+        if !self.visible.get() {
+            self.set_webview_visible(false);
         }
     }
 
@@ -298,6 +330,15 @@ impl MenuWindow {
     pub fn set_keep_input_focus(&self, keep: bool) {
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, extended_style(keep).0 as isize);
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
 
@@ -307,6 +348,8 @@ impl MenuWindow {
             return;
         }
         let Some(webview) = self.webview3() else { return };
+        // WebView2 requires IsVisible == false before TrySuspend will accept suspension.
+        self.set_webview_visible(false);
         let menu = Rc::downgrade(self);
         let handler = TrySuspendCompletedHandler::create(Box::new(move |result, suspended| {
             let suspended = result.is_ok() && suspended;
@@ -318,6 +361,9 @@ impl MenuWindow {
             // A wake during TrySuspend may reach WebView2 before suspension takes effect.
             if resume_again && let Some(webview) = menu.webview3() {
                 Self::resume_webview(&webview);
+                if menu.visible.get() {
+                    menu.set_webview_visible(true);
+                }
             }
             Ok(())
         }));
@@ -349,8 +395,10 @@ impl MenuWindow {
 
     /// Closes the web view and destroys the window.
     pub fn destroy(&self) {
+        crate::icons::cancel_for_window(self.id);
         self.webview.borrow_mut().take();
         let controller = self.controller.borrow_mut().take();
+        self.webview_visible.set(false);
         if let Some(controller) = controller {
             unsafe {
                 let _ = controller.Close();

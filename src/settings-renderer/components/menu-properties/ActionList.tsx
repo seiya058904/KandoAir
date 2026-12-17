@@ -17,7 +17,8 @@ import * as classes from './ActionList.module.scss';
 
 import { ShortcutPicker, Button, Note, ThemedIcon } from '../common';
 import { TbPlus, TbTrash } from 'react-icons/tb';
-import { Workflow, WorkflowAction, ActionTypeRegistry } from '../../../common';
+import { Workflow, WorkflowAction } from '../../../common';
+import { ActionTypeRegistry } from '../../../common/action-type-registry';
 import ActionPicker from './ActionPicker';
 import { getConfigComponent } from './actions';
 

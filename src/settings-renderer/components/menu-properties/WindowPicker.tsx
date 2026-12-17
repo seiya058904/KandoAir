@@ -41,11 +41,13 @@ type Props = {
  */
 export default function WindowPicker(props: Props) {
   const timeout = 5;
-  const [value, setValue] = React.useState(null);
+  const [value, setValue] = React.useState<string | null>(null);
   const [timer, setTimer] = React.useState(timeout + 1);
+  const requestIdRef = React.useRef(0);
 
-  // Clear the value and stop any active countdown when the modal opens or closes.
+  // Clear the value, cancel any in-flight query, and stop countdown on visibility change.
   React.useEffect(() => {
+    requestIdRef.current += 1;
     setTimer(timeout + 1);
     if (props.isVisible) {
       setValue(null);
@@ -59,23 +61,22 @@ export default function WindowPicker(props: Props) {
     }
 
     if (timer === 0) {
-      // Stop the timer.
+      // Stop the timer and query foreground window info without cancelling the promise
+      // when timer transitions back to timeout + 1.
+      const requestId = ++requestIdRef.current;
+      const mode = props.mode;
       setTimer(timeout + 1);
 
-      let cancelled = false;
-      window.settingsAPI.getWMInfo().then((wmInfo) => {
-        if (cancelled) {
-          return;
-        }
-        if (props.mode === 'application') {
-          setValue(wmInfo.appName);
-        } else {
-          setValue(wmInfo.windowName);
-        }
-      });
-      return () => {
-        cancelled = true;
-      };
+      window.settingsAPI
+        .getWMInfo()
+        .then((wmInfo) => {
+          if (requestIdRef.current !== requestId) {
+            return;
+          }
+          setValue(mode === 'application' ? wmInfo.appName : wmInfo.windowName);
+        })
+        .catch((error) => console.error('Failed to get foreground window info:', error));
+      return;
     }
 
     if (timer <= timeout) {

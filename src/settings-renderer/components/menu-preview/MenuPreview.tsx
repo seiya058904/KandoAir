@@ -21,12 +21,8 @@ import * as classes from './MenuPreview.module.scss';
 const cx = classNames.bind(classes);
 
 import { useAppState, useGeneralSetting, useMenuSettings } from '../../state';
-import {
-  ChildMenuItem,
-  RootMenuItem,
-  SubmenuMenuItem,
-  ActionTypeRegistry,
-} from '../../../common';
+import { ChildMenuItem, RootMenuItem, SubmenuMenuItem } from '../../../common';
+import { ActionTypeRegistry } from '../../../common/action-type-registry';
 import * as math from '../../../common/math';
 import * as utils from './utils';
 
@@ -144,6 +140,8 @@ export default function MenuPreview() {
   const [tempItem, setTempItem] = React.useState<RenderedMenuItem | null>(null);
   const [dragAngle, setDragAngle] = React.useState<number | null>(null);
   const [editedSubmenuPath, setEditedSubmenuPath] = React.useState<string | null>(null);
+  const angleDragMayStartRef = React.useRef<number | null>(null);
+  const clickedDownContainerRef = React.useRef<HTMLDivElement | null>(null);
 
   // The preview footer can delete items via drag-and-drop. This creates a problem: When
   // the item is deleted, it's drag-end handler is not called and the menu preview is
@@ -155,6 +153,7 @@ export default function MenuPreview() {
     setTempItem(null);
     setDragIndex(null);
     setDragAngle(null);
+    angleDragMayStartRef.current = null;
   }, []);
 
   React.useEffect(() => {
@@ -592,8 +591,6 @@ export default function MenuPreview() {
   // Assembles a list of divs for the child items of the center item. Each child is
   // rendered as a div with a contained icon and potentially a list of grandchild items.
   const renderChild = (child: RenderedMenuItem, index: number) => {
-    let angleDragMayStart = false;
-    let clickedDownContainer: HTMLDivElement | null = null;
     const childIndex = child.index;
     const isSelected = selectedChild >= 0 && selectedChild === childIndex;
     const isSubmenu = centerItem.children[childIndex]?.type === 'submenu';
@@ -665,12 +662,19 @@ export default function MenuPreview() {
         }}
         onPointerDown={() => {
           if (child.angle !== undefined) {
-            angleDragMayStart = true;
+            angleDragMayStartRef.current = index;
           }
-          clickedDownContainer = currentContainer.current;
+          clickedDownContainerRef.current = currentContainer.current;
+        }}
+        onPointerCancel={() => {
+          angleDragMayStartRef.current = null;
+          if (angleDragOngoing) {
+            setDragAngle(null);
+            setDragIndex(null);
+          }
         }}
         onPointerMove={(event) => {
-          if (angleDragOngoing || angleDragMayStart) {
+          if (angleDragOngoing || angleDragMayStartRef.current === index) {
             // Compute the angle of the pointer position relative to the center of the
             // preview area.
             const container = currentContainer.current;
@@ -683,15 +687,16 @@ export default function MenuPreview() {
               y: event.clientY,
             });
 
-            // Only consider an initial angular differences of at least 1 degree.
+            // Only consider an initial angular difference of at least 1 degree relative
+            // to the item's current angle.
             if (!angleDragOngoing) {
-              const angleDiff = math.getAngularDifference(dragAngle, angle);
+              const angleDiff = math.getAngularDifference(childAngle, angle);
               if (Math.abs(angleDiff) < 1) {
                 return;
               }
 
               setDragIndex(index);
-              (event.target as HTMLElement).setPointerCapture(event.pointerId);
+              (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
             }
 
             // Update the angle of the dragged item in 15 degree steps. If shift is
@@ -707,7 +712,7 @@ export default function MenuPreview() {
           if (angleDragOngoing) {
             setDragAngle(null);
             setDragIndex(null);
-            angleDragMayStart = false;
+            angleDragMayStartRef.current = null;
 
             // If the angle was changed, we need to update the item in the menu.
             editMenuItem(selectedMenu, centerItemPath, (center: SubmenuMenuItem) => {
@@ -723,8 +728,9 @@ export default function MenuPreview() {
           else if (
             !isSelected &&
             dragIndex === null &&
-            clickedDownContainer === currentContainer.current
+            clickedDownContainerRef.current === currentContainer.current
           ) {
+            angleDragMayStartRef.current = null;
             // With right mouse button or long touch, the user can open submenus without
             // double-clicking.
             if (event.button === 2 && isSubmenu) {
@@ -732,6 +738,8 @@ export default function MenuPreview() {
             } else {
               selectChild(childIndex);
             }
+          } else {
+            angleDragMayStartRef.current = null;
           }
         }}>
         {child.iconTheme && child.icon ? (

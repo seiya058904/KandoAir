@@ -8,6 +8,9 @@
 // SPDX-FileCopyrightText: Simon Schneegans <code@simonschneegans.de>
 // SPDX-License-Identifier: MIT
 
+import { WindowWithAPIs } from '../settings-window-api';
+declare const window: WindowWithAPIs;
+
 import { create } from 'zustand';
 
 import {
@@ -19,6 +22,11 @@ import {
   AppDescription,
   MenuItem,
 } from '../../common';
+import { IconThemeRegistry } from '../../common/icon-themes/icon-theme-registry';
+
+let installedAppsPromise: Promise<void> | null = null;
+let menuThemesPromise: Promise<void> | null = null;
+let soundThemesPromise: Promise<void> | null = null;
 
 // This state object contains all information about the settings dialog itself. The state
 // is not persisted to disk, so whenever the settings dialog is opened, the state is
@@ -72,14 +80,26 @@ type AppState = {
   /** Information about the current version of Kando and some libraries. */
   versionInfo: VersionInfo | null;
 
-  /** A list of all installed apps. */
+  /** A list of all installed apps (enumerated on demand). */
   installedApps: Array<AppDescription>;
 
-  /** Descriptions of all available menu themes. */
+  /** Whether installed applications have finished loading. */
+  installedAppsLoaded: boolean;
+
+  /** Whether installed applications are currently being enumerated by the host. */
+  installedAppsLoading: boolean;
+
+  /** Descriptions of available menu themes (bootstrapped with the active theme). */
   menuThemes: Array<MenuThemeDescription>;
 
-  /** Descriptions of all available sound themes. */
+  /** Whether the full list of menu themes has been loaded. */
+  menuThemesLoaded: boolean;
+
+  /** Descriptions of all available sound themes (loaded on demand). */
   soundThemes: Array<SoundThemeDescription>;
+
+  /** Whether the full list of sound themes has been loaded. */
+  soundThemesLoaded: boolean;
 };
 
 /** These actions can be performed on the app state. */
@@ -157,10 +177,19 @@ type AppStateActions = {
    * @param menuSearchBarVisible Whether the search bar is visible.
    */
   setMenuSearchBarVisible: (menuSearchBarVisible: boolean) => void;
+
+  /** Enumerates installed Windows apps on demand (deduplicated across callers). */
+  loadInstalledApps: () => Promise<void>;
+
+  /** Loads all available menu theme descriptions on demand (deduplicated). */
+  loadMenuThemes: () => Promise<void>;
+
+  /** Loads all available sound theme descriptions on demand (deduplicated). */
+  loadSoundThemes: () => Promise<void>;
 };
 
 /** This is the state of the settings dialog itself. */
-export const useAppState = create<AppState & AppStateActions>((set) => ({
+export const useAppState = create<AppState & AppStateActions>((set, get) => ({
   selectedMenu: 0,
   selectedChildPath: [],
   selectedCollection: -1,
@@ -174,8 +203,12 @@ export const useAppState = create<AppState & AppStateActions>((set) => ({
   backendInfo: null,
   versionInfo: null,
   installedApps: [],
+  installedAppsLoaded: false,
+  installedAppsLoading: false,
   menuThemes: [],
+  menuThemesLoaded: false,
   soundThemes: [],
+  soundThemesLoaded: false,
   selectMenu: (selectedMenu: number) => set({ selectedMenu, selectedChildPath: [] }),
   selectChildPath: (selectedChildPath: number[]) => set({ selectedChildPath }),
   selectParent: () =>
@@ -192,6 +225,69 @@ export const useAppState = create<AppState & AppStateActions>((set) => ({
     set({ collectionDetailsVisible }),
   setMenuSearchBarVisible: (menuSearchBarVisible: boolean) =>
     set({ menuSearchBarVisible }),
+  loadInstalledApps: () => {
+    if (get().installedAppsLoaded) {
+      return Promise.resolve();
+    }
+    if (installedAppsPromise) {
+      return installedAppsPromise;
+    }
+    set({ installedAppsLoading: true });
+    installedAppsPromise = window.settingsAPI
+      .getInstalledApps()
+      .then((installedApps) => {
+        set({
+          installedApps,
+          installedAppsLoaded: true,
+          installedAppsLoading: false,
+        });
+        IconThemeRegistry.getInstance().setSystemIconNames(
+          installedApps.map((app) => app.name)
+        );
+      })
+      .catch((error) => {
+        console.error('Failed to load the installed apps:', error);
+        set({ installedAppsLoading: false });
+        installedAppsPromise = null;
+      });
+    return installedAppsPromise;
+  },
+  loadMenuThemes: () => {
+    if (get().menuThemesLoaded) {
+      return Promise.resolve();
+    }
+    if (menuThemesPromise) {
+      return menuThemesPromise;
+    }
+    menuThemesPromise = window.settingsAPI
+      .getAllMenuThemes()
+      .then((menuThemes) => {
+        set({ menuThemes, menuThemesLoaded: true });
+      })
+      .catch((error) => {
+        console.error('Failed to load menu themes:', error);
+        menuThemesPromise = null;
+      });
+    return menuThemesPromise;
+  },
+  loadSoundThemes: () => {
+    if (get().soundThemesLoaded) {
+      return Promise.resolve();
+    }
+    if (soundThemesPromise) {
+      return soundThemesPromise;
+    }
+    soundThemesPromise = window.settingsAPI
+      .getAllSoundThemes()
+      .then((soundThemes) => {
+        set({ soundThemes, soundThemesLoaded: true });
+      })
+      .catch((error) => {
+        console.error('Failed to load sound themes:', error);
+        soundThemesPromise = null;
+      });
+    return soundThemesPromise;
+  },
 }));
 
 /**

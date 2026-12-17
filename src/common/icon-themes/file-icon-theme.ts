@@ -8,19 +8,34 @@
 // SPDX-FileCopyrightText: Simon Schneegans <code@simonschneegans.de>
 // SPDX-License-Identifier: MIT
 
-import { matchSorter } from 'match-sorter';
-
 import { IconTheme } from './icon-theme-registry';
 import { FileIconThemeDescription } from '../../common';
+
+const defaultFilter = (icons: string[], searchTerm: string) =>
+  searchTerm
+    ? icons.filter((icon) => icon.toLowerCase().includes(searchTerm.toLowerCase()))
+    : icons;
 
 /**
  * This class is used for custom icon themes loaded from a icon-themes directory on the
  * user's file system.
  */
 export class FileIconTheme implements IconTheme {
+  private static filterIconsFn: (icons: string[], searchTerm: string) => Array<string> =
+    defaultFilter;
+  private static nextSvgInstanceId = 0;
+
+  /** Attaches the fuzzy-search filter implementation (used by the settings window). */
+  public static setFilterIcons(
+    fn: (icons: string[], searchTerm: string) => Array<string>
+  ) {
+    FileIconTheme.filterIconsFn = fn;
+  }
+
   /**
-   * The cache for SVG icons (in-flight and resolved promises so concurrent renders of the
-   * same icon share a single fetch and DOMParser pass).
+   * The cache for raw SVG text (in-flight and resolved promises so concurrent renders of
+   * the same icon share a single fetch, while each DOM insertion receives its own unique
+   * ID namespace).
    */
   private svgIconCache: Map<string, Promise<string | null>> = new Map();
 
@@ -63,7 +78,7 @@ export class FileIconTheme implements IconTheme {
     // If the icon is an SVG, we want to directly embed it into the DOM. This makes it
     // colorable using the "currentColor" fill property. Otherwise, we use an <img> tag to
     // load the icon.
-    if (icon.endsWith('.svg')) {
+    if (/\.svg$/i.test(icon)) {
       this.loadAndInjectSvg(
         `${this.iconUrl(icon)}?reload=${reloadIteration}`,
         containerDiv
@@ -97,7 +112,7 @@ export class FileIconTheme implements IconTheme {
       type: 'list' as const,
       usesTextColor: false,
       listIcons: (searchTerm: string) => {
-        return matchSorter(this.description.icons, searchTerm);
+        return FileIconTheme.filterIconsFn(this.description.icons, searchTerm);
       },
     };
   }
@@ -117,41 +132,60 @@ export class FileIconTheme implements IconTheme {
    * @param uniqueString The unique string used to namespace the SVG content.
    * @returns The namespaced SVG content.
    */
-  private isolateSVG(svgContent: string, uniqueString: string) {
+  public static isolateSVG(svgContent: string, uniqueString: string): string | null {
     // First step: Add a unique ID to all IDs in the SVG content. ------------------------
 
     const idRegex = /id="([^"]+)"/g;
     const urlRefRegex = /url\(#([^)]+)\)/g;
-    const hrefRegex = /xlink:href="#([^"]+)"/g;
+    const hrefRegex = /(xlink:)?href="#([^"]+)"/g;
 
-    const idMap = new Map();
+    const idMap = new Map<string, string>();
 
     // Find all IDs and map them to new ones.
-    svgContent = svgContent.replace(idRegex, (match, id) => {
+    svgContent = svgContent.replace(idRegex, (_match, id) => {
       const newId = `${id}__${uniqueString}`;
       idMap.set(id, newId);
       return `id="${newId}"`;
     });
 
-    // Replace all references (url(#...), xlink:href="#...").
+    // Replace all references (url(#...), href="#...", xlink:href="#...").
     svgContent = svgContent.replace(urlRefRegex, (match, id) => {
       const newId = idMap.get(id);
       return newId ? `url(#${newId})` : match;
     });
 
-    svgContent = svgContent.replace(hrefRegex, (match, id) => {
+    svgContent = svgContent.replace(hrefRegex, (match, prefix, id) => {
       const newId = idMap.get(id);
-      return newId ? `xlink:href="#${newId}"` : match;
+      return newId ? `${prefix ?? ''}href="#${newId}"` : match;
     });
 
-    // Second step: Normalize CSS styles in the SVG content. -----------------------------
-
-    // We need to ensure that all styles in the SVG are scoped to the unique ID of the SVG
-    // element. This is done by wrapping the styles in a selector that uses the unique ID.
+    // Second step: Parse, sanitize, and scope CSS styles in the SVG content. ------------
 
     const parser = new DOMParser();
     const doc = parser.parseFromString(svgContent, 'image/svg+xml');
     const svgEl = doc.documentElement;
+    if (
+      !svgEl ||
+      svgEl.tagName.toLowerCase() !== 'svg' ||
+      doc.querySelector('parsererror')
+    ) {
+      return null;
+    }
+
+    // Strip embedded scripts and inline event handlers from untrusted custom icon files.
+    svgEl.querySelectorAll('script').forEach((scriptEl) => scriptEl.remove());
+    for (const el of [svgEl, ...Array.from(svgEl.querySelectorAll('*'))]) {
+      for (const attr of Array.from(el.attributes)) {
+        const lowerName = attr.name.toLowerCase();
+        if (
+          lowerName.startsWith('on') ||
+          ((lowerName === 'href' || lowerName === 'xlink:href') &&
+            attr.value.trim().toLowerCase().startsWith('javascript:'))
+        ) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
 
     // Add the unique ID to the <svg> element
     const uniqueID = `svg-${uniqueString}`;
@@ -198,8 +232,8 @@ export class FileIconTheme implements IconTheme {
 
   /**
    * Loads an SVG icon from the given path and injects it into the given container
-   * element. If the icon is already in the cache, it is loaded from there instead of
-   * fetching it again.
+   * element. Raw SVG text is cached per URL, while each DOM insertion receives its own
+   * unique ID namespace so multiple instances of the same icon never share gradient IDs.
    *
    * @param iconPath The path to the SVG icon.
    * @param containerElement The element to inject the SVG into.
@@ -212,8 +246,7 @@ export class FileIconTheme implements IconTheme {
           if (!response.ok) {
             return null;
           }
-          const raw = await response.text();
-          return this.isolateSVG(raw, crypto.randomUUID().slice(-6));
+          return await response.text();
         })
         .catch((err): null => {
           console.error(`Failed to load icon ${iconPath}:`, err);
@@ -222,12 +255,19 @@ export class FileIconTheme implements IconTheme {
       this.svgIconCache.set(iconPath, pending);
     }
 
-    const svgContent = await pending;
-    if (svgContent) {
-      containerElement.innerHTML = svgContent;
-    } else {
-      // Do not cache transient failures forever.
-      this.svgIconCache.delete(iconPath);
+    const rawSvg = await pending;
+    if (rawSvg) {
+      const isolated = FileIconTheme.isolateSVG(
+        rawSvg,
+        `${++FileIconTheme.nextSvgInstanceId}`
+      );
+      if (isolated) {
+        containerElement.innerHTML = isolated;
+        return;
+      }
     }
+
+    // Do not cache transient failures or malformed responses forever.
+    this.svgIconCache.delete(iconPath);
   }
 }

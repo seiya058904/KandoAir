@@ -40,7 +40,10 @@ function getRandomTipIndex(tipCount: number) {
  * @returns A note element.
  */
 export default function RandomTip(props: Props) {
-  const selectedTipIndex = getRandomTipIndex(props.tips.length);
+  const selectedTipIndex = React.useMemo(
+    () => getRandomTipIndex(props.tips.length),
+    [props.tips.length]
+  );
 
   return (
     <Note

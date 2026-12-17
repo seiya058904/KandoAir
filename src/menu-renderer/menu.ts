@@ -131,6 +131,13 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
   private menuShownTime: number;
 
   /**
+   * Tracks keys pressed (keydown without modifiers) while the current menu level is open,
+   * so releasing the non-modifier key of a menu trigger shortcut (e.g. Alt+1 releasing
+   * Alt first) cannot accidentally fire a quick-select key or Enter on keyup.
+   */
+  private pressedKeys: Set<string> = new Set();
+
+  /**
    * The constructor will attach event listeners to the given container element. It will
    * also initialize the input tracker and the gesture detection.
    *
@@ -217,6 +224,10 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
 
       this.container.classList.add('no-transitions');
       this.openSubmenu(this.root, menuPosition);
+      this.container.insertBefore(
+        this.root.renderData.nodeDiv,
+        this.container.firstChild
+      );
 
       // Flush the browser's rendering pipeline before enabling transitions so the
       // opening fade-in plays cleanly. Skip the synchronous reflow when animations are off.
@@ -261,6 +272,7 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
     this.draggedItem = null;
     this.centerItem = null;
     this.latestInput = null;
+    this.pressedKeys.clear();
     clearTimeout(this.hideTimeout);
     this.hideTimeout = null;
   }
@@ -453,9 +465,20 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
 
       const anyModifierPressed =
         event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
+      const eventKey = KeyMapper.getName(event).toLocaleLowerCase();
+
+      if (event.type === 'keyup') {
+        const wasPressed = this.pressedKeys.delete(eventKey);
+        if (anyModifierPressed || !wasPressed) {
+          this.pointerInput.onKeyUpEvent(event);
+          return;
+        }
+      }
 
       if (!anyModifierPressed) {
-        const eventKey = KeyMapper.getName(event).toLocaleLowerCase();
+        if (event.type === 'keydown') {
+          this.pressedKeys.add(eventKey);
+        }
 
         // Then we check whether the center-click-workflow of the center item got
         // triggered. On key-down, we hover the center item and on key-up, we select it.
@@ -595,9 +618,13 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
       this.container.classList.add('hidden');
       this.pointerInput.onHideMenu();
 
-      this.hideTimeout = setTimeout(() => {
+      if (this.settings.fadeOutDuration <= 0) {
         this.clear();
-      }, this.settings.fadeOutDuration);
+      } else {
+        this.hideTimeout = setTimeout(() => {
+          this.clear();
+        }, this.settings.fadeOutDuration);
+      }
 
       this.emitMenuInteractionEvent(MenuInteractionType.eCloseMenu);
     }
@@ -622,6 +649,7 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
       return;
     }
 
+    this.pressedKeys.clear();
     this.clickItem(null);
     this.dragItem(null);
 
@@ -1405,11 +1433,13 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
 
     this.renderedItems.push(item);
 
-    const container = parent?.renderData.nodeDiv ?? this.container;
-    if (this.theme.drawChildrenBelow && parent) {
-      container.insertBefore(item.renderData.nodeDiv, container.firstChild);
-    } else {
-      container.appendChild(item.renderData.nodeDiv);
+    if (parent) {
+      const container = parent.renderData.nodeDiv;
+      if (this.theme.drawChildrenBelow) {
+        container.insertBefore(item.renderData.nodeDiv, container.firstChild);
+      } else {
+        container.appendChild(item.renderData.nodeDiv);
+      }
     }
 
     // Set the direction of the item. This is used by the theme to position the item
@@ -1436,7 +1466,7 @@ export class Menu extends (EventEmitter as new () => TypedEventEmitter<MenuEvent
       );
       item.renderData.nodeDiv.style.setProperty(
         '--quick-select-key',
-        `'${quickSelectKeySymbol}'`
+        JSON.stringify(quickSelectKeySymbol)
       );
 
       if (level > 1) {

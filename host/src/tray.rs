@@ -50,7 +50,18 @@ fn icon_from_png(png: &[u8]) -> Option<HICON> {
 }
 
 fn copy_wide(target: &mut [u16], text: &str) {
-    let wide: Vec<u16> = text.encode_utf16().take(target.len() - 1).collect();
+    if target.is_empty() {
+        return;
+    }
+    let max_units = target.len() - 1;
+    let mut wide: Vec<u16> = text.encode_utf16().take(max_units).collect();
+    // Avoid leaving an unpaired UTF-16 high surrogate at the truncation boundary.
+    if wide
+        .last()
+        .is_some_and(|&unit| (0xD800..=0xDBFF).contains(&unit))
+    {
+        wide.pop();
+    }
     target[..wide.len()].copy_from_slice(&wide);
     target[wide.len()] = 0;
 }
@@ -124,11 +135,11 @@ impl Tray {
         }
     }
 
-    /// Re-adds the icon after Explorer restarted.
+    /// Re-adds the icon after Explorer restarted (or recovers from an early-boot failure).
     pub fn readd(&mut self) {
-        let was_added = self.added;
+        let should_show = self.added || (!self.flavor.is_empty() && self.flavor != "none");
         self.added = false;
-        if was_added {
+        if should_show {
             self.add();
         }
     }
@@ -141,7 +152,7 @@ impl Tray {
                 self.icon = icon_from_png(png_for_flavor("color"));
             }
             self.add();
-            self.temporary = true;
+            self.temporary = self.added;
         }
         let mut data = self.data();
         data.uFlags = NIF_INFO;
@@ -230,4 +241,25 @@ impl Drop for Tray {
 /// Decodes the event of a tray callback message (NOTIFYICON_VERSION_4).
 pub fn event_of(lparam: LPARAM) -> u32 {
     (lparam.0 as u32) & 0xFFFF
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_wide;
+
+    #[test]
+    fn copy_wide_preserves_valid_utf16_at_truncation_boundary() {
+        // '😀' takes two UTF-16 code units (surrogate pair).
+        let mut buf = [0u16; 3]; // holds at most 2 units + NUL
+        copy_wide(&mut buf, "a😀");
+        assert_eq!(buf, ['a' as u16, 0, 0]);
+
+        let mut exact = [0u16; 4]; // holds 3 units + NUL
+        copy_wide(&mut exact, "a😀");
+        assert_eq!(String::from_utf16(&exact[..3]).unwrap(), "a😀");
+        assert_eq!(exact[3], 0);
+
+        let mut empty = [];
+        copy_wide(&mut empty, "hello");
+    }
 }

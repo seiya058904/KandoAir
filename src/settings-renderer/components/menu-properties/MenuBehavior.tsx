@@ -20,7 +20,7 @@ import { Button, Checkbox } from '../common';
 import { useAutoAnimate } from '@formkit/auto-animate/react';
 import ScreenPositionPicker from './ScreenPositionPicker';
 import { BiTargetLock } from 'react-icons/bi';
-import { clamp, isNaN, toNumber } from 'lodash';
+import { clamp } from '../../../common/math';
 
 /** This component shows the behavior options for the currently selected menu. */
 export default function MenuBehavior() {
@@ -88,21 +88,14 @@ export default function MenuBehavior() {
                 type="text"
                 value={value}
                 onBlur={() => {
+                  const parseCoord = (raw: string) => {
+                    const parsed = Number.parseFloat(raw);
+                    return Number.isFinite(parsed) ? clamp(parsed, 0, 1) : 0.5;
+                  };
                   editMenu(selectedMenu, (menu) => {
-                    let xVal = toNumber(fixedPositionValueX);
-                    let yVal = toNumber(fixedPositionValueY);
-
-                    // Default to center of the screen.
-                    if (isNaN(xVal)) {
-                      xVal = 0.5;
-                    }
-                    if (isNaN(yVal)) {
-                      yVal = 0.5;
-                    }
-
                     menu.fixedMenuPosition = {
-                      x: clamp(xVal, 0, 1),
-                      y: clamp(yVal, 0, 1),
+                      x: parseCoord(fixedPositionValueX),
+                      y: parseCoord(fixedPositionValueY),
                     };
                     return menu;
                   });

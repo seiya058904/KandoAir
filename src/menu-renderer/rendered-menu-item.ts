@@ -84,6 +84,12 @@ type RenderData = {
    */
   lastHoveredChildAngle: number;
 
+  /** Last written CSS custom property values, used to skip redundant DOM style writes. */
+  lastAngleDiff?: number;
+  lastWrittenPointerAngle?: number;
+  lastWrittenHoverAngle?: number;
+  lastWrittenHoveredChildAngle?: number;
+
   /**
    * The beginning and end of the menu item's angular wedge in degrees. This will be
    * computed and set once the menu is opened. Not used for the root item.

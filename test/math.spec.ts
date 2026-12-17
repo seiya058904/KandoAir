@@ -13,6 +13,7 @@ import {
   computeItemAngles,
   computeItemWedges,
   getAngularDifference,
+  getDistanceToLineSegment,
   isAngleBetween,
   getClosestEquivalentAngle,
   getEquivalentAngleSmallerThan,
@@ -383,5 +384,22 @@ describe('fixFixedAngles', () => {
       [{ angle: 0 }, { angle: 350 }, { angle: 30 }, { angle: 40 }],
       [{ angle: 0 }, { angle: 350 }, {}, {}]
     );
+  });
+});
+
+describe('getDistanceToLineSegment', () => {
+  it('returns the Euclidean distance when lineStart and lineEnd coincide', () => {
+    expect(
+      getDistanceToLineSegment({ x: 13, y: 14 }, { x: 10, y: 10 }, { x: 10, y: 10 })
+    ).to.equal(5);
+  });
+
+  it('computes perpendicular and endpoint distances normally', () => {
+    expect(
+      getDistanceToLineSegment({ x: 5, y: 4 }, { x: 0, y: 0 }, { x: 10, y: 0 })
+    ).to.equal(4);
+    expect(
+      getDistanceToLineSegment({ x: -3, y: 4 }, { x: 0, y: 0 }, { x: 10, y: 0 })
+    ).to.equal(5);
   });
 });

@@ -103,10 +103,13 @@ pub fn parse(accelerator: &str) -> Result<Accelerator, String> {
         return Err("empty shortcut".into());
     }
 
-    // A trailing "++" means the key itself is '+'.
-    let (text, plus_key) = match text.strip_suffix("++") {
-        Some(rest) => (rest, true),
-        None => (text, false),
+    // A standalone "+" or trailing "++" means the key itself is '+'.
+    let (text, plus_key) = if text == "+" {
+        ("", true)
+    } else if let Some(rest) = text.strip_suffix("++") {
+        (rest, true)
+    } else {
+        (text, false)
     };
 
     let mut modifiers = HOT_KEY_MODIFIERS(0);
@@ -171,6 +174,8 @@ pub struct Failure {
     pub input_method: bool,
 }
 
+const MAX_HOTKEY_ID: i32 = 0xBFFF;
+
 impl Hotkeys {
     pub fn new(hwnd: HWND) -> Hotkeys {
         Hotkeys {
@@ -180,6 +185,22 @@ impl Hotkeys {
             inhibitions: BTreeMap::new(),
             next_inhibition: 1,
         }
+    }
+
+    /// Allocates an unused RegisterHotKey ID within Win32's documented `1..=0xBFFF` range.
+    fn alloc_id(&mut self) -> Option<i32> {
+        for _ in 0..MAX_HOTKEY_ID {
+            let candidate = self.next_id;
+            self.next_id = if candidate >= MAX_HOTKEY_ID {
+                1
+            } else {
+                candidate + 1
+            };
+            if !self.entries.values().any(|entry| entry.id == candidate) {
+                return Some(candidate);
+            }
+        }
+        None
     }
 
     /// Replaces the bound shortcuts. Returns the shortcuts which could not be registered.
@@ -248,8 +269,14 @@ impl Hotkeys {
                     None
                 }
             };
-            let id = self.next_id;
-            self.next_id += 1;
+            let Some(id) = self.alloc_id() else {
+                failures.push(Failure {
+                    shortcut: shortcut.to_string(),
+                    reason: "hotkey table full".into(),
+                    input_method: false,
+                });
+                continue;
+            };
             self.entries.insert(
                 shortcut.to_string(),
                 Entry {
@@ -370,7 +397,8 @@ pub fn same_shortcut(a: &str, b: &str) -> bool {
 /// Returns whether an accelerator contains a key resolved through `VkKeyScanW`.
 pub fn uses_current_keyboard_layout(shortcut: &str) -> bool {
     let shortcut = shortcut.trim();
-    shortcut.ends_with("++")
+    shortcut == "+"
+        || shortcut.ends_with("++")
         || shortcut.split('+').any(|part| {
             let mut chars = part.chars();
             part.eq_ignore_ascii_case("plus")
@@ -546,5 +574,26 @@ mod tests {
         assert!(parse("Control+A+B").is_err());
         assert!(parse("Control+Hyper").is_err());
         assert!(parse("F25").is_err());
+    }
+
+    #[test]
+    fn parses_standalone_plus_and_reuses_ids_within_win32_range() {
+        let plus = parse("+");
+        assert_eq!(plus, parse("Plus"));
+        assert!(uses_current_keyboard_layout("+"));
+
+        let mut hotkeys = Hotkeys::new(HWND::default());
+        hotkeys.next_id = MAX_HOTKEY_ID;
+        assert_eq!(hotkeys.alloc_id(), Some(MAX_HOTKEY_ID));
+        assert_eq!(hotkeys.alloc_id(), Some(1));
+        hotkeys.entries.insert(
+            "A".into(),
+            Entry {
+                id: 2,
+                accelerator: None,
+                registered: false,
+            },
+        );
+        assert_eq!(hotkeys.alloc_id(), Some(3));
     }
 }

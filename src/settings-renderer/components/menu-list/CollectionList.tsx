@@ -166,13 +166,16 @@ export default function CollectionList() {
                   }
                   event.preventDefault();
                 } else if (event.dataTransfer.types.includes('kando/menu-index')) {
-                  (event.target as HTMLElement).classList.add(classes.dropping);
+                  event.currentTarget.classList.add(classes.dropping);
                   event.preventDefault();
                 }
               }}
               onDragLeave={(event) => {
-                if (event.dataTransfer.types.includes('kando/menu-index')) {
-                  (event.target as HTMLElement).classList.remove(classes.dropping);
+                if (
+                  event.dataTransfer.types.includes('kando/menu-index') &&
+                  !event.currentTarget.contains(event.relatedTarget as Node)
+                ) {
+                  event.currentTarget.classList.remove(classes.dropping);
                 }
               }}
               onDragOver={(event) => {
@@ -193,19 +196,29 @@ export default function CollectionList() {
               }}
               onDrop={(event) => {
                 if (event.dataTransfer.types.includes('kando/menu-index')) {
-                  const menuIndex = parseInt(
-                    event.dataTransfer.getData('kando/menu-index')
+                  event.currentTarget.classList.remove(classes.dropping);
+                  const menuIndex = Number.parseInt(
+                    event.dataTransfer.getData('kando/menu-index'),
+                    10
                   );
-                  const menus = useMenuSettings.getState().menus;
-                  const currentTags = menus[menuIndex]?.tags || [];
-                  const collectionTags =
-                    useMenuSettings.getState().collections[collection.index].tags || [];
+                  const { menus, collections: allCollections } =
+                    useMenuSettings.getState();
+                  const targetCollection = allCollections[collection.index];
+                  if (
+                    !Number.isInteger(menuIndex) ||
+                    menuIndex < 0 ||
+                    menuIndex >= menus.length ||
+                    !targetCollection
+                  ) {
+                    return;
+                  }
+                  const currentTags = menus[menuIndex].tags || [];
+                  const collectionTags = targetCollection.tags || [];
                   const newTags = [...new Set([...currentTags, ...collectionTags])];
                   editMenu(menuIndex, (menu) => {
                     menu.tags = newTags;
                     return menu;
                   });
-                  (event.target as HTMLElement).classList.remove(classes.dropping);
                 }
               }}>
               <ThemedIcon

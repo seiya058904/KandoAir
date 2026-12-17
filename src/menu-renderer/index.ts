@@ -23,6 +23,7 @@ import { SettingsButton } from './settings-button';
 import { MenuTheme } from './menu-theme';
 import { SoundTheme } from './sound-theme';
 import { IconThemeRegistry } from '../common/icon-themes/icon-theme-registry';
+import { ensureSimpleIconsStylesheet } from '../common/icon-themes/simple-icons-theme';
 import KeyMapper from '../common/key-mapper';
 import { CenterText } from './center-text';
 import { MenuInteractionType } from '../common';
@@ -35,12 +36,20 @@ import { MenuInteractionType } from '../common';
 
 // Wire up the menu and the settings button -----------------------------------------------
 
-Promise.all([
-  window.commonAPI.getMenuTheme(),
-  window.commonAPI.getCurrentMenuThemeColors(),
-  window.commonAPI.getSoundTheme(),
-  window.commonAPI.generalSettings.get(),
-]).then(async ([themeDescription, colors, soundThemeDescription, settings]) => {
+window.menuAPI.bootstrap().then(async (bootstrap) => {
+  const {
+    theme: themeDescription,
+    colors,
+    soundTheme: soundThemeDescription,
+    generalSettings: settings,
+    iconThemes,
+    hasSimpleIcons,
+  } = bootstrap;
+
+  if (hasSimpleIcons) {
+    ensureSimpleIconsStylesheet();
+  }
+
   // First, we create a new menu theme and load the description we got from the main
   // process.
   const menuTheme = new MenuTheme();
@@ -91,8 +100,8 @@ Promise.all([
     await IconThemeRegistry.getInstance().init();
   });
 
-  // Initialize the icon theme registry.
-  await IconThemeRegistry.getInstance().init();
+  // Initialize the icon theme registry using the bootstrapped icon theme metadata.
+  await IconThemeRegistry.getInstance().init(iconThemes);
 
   // We create the settings button and the menu.
   const settingsButton = new SettingsButton(

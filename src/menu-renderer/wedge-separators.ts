@@ -51,7 +51,6 @@ export class WedgeSeparators {
       });
     }
 
-    this.div.innerHTML = '';
-    this.div.appendChild(fragment);
+    this.div.replaceChildren(fragment);
   }
 }

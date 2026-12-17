@@ -18,16 +18,17 @@ import classNames from 'classnames/bind';
 
 import type { SettingsWindowSidebarWidths } from '../../common';
 import { useAppState, useGeneralSetting, useMenuSettings } from '../state';
-import {
-  AboutDialog,
-  GeneralSettingsDialog,
-  MenuThemesDialog,
-  IntroDialog,
-} from './dialogs';
 import { MenuList, CollectionList } from './menu-list';
 import { MenuPreview, PreviewHeader, PreviewFooter } from './menu-preview';
 import { Properties } from './menu-properties';
 import { Note, Sidebar, WindowControls } from './common';
+
+/* eslint-disable @typescript-eslint/naming-convention */
+const GeneralSettingsDialog = React.lazy(() => import('./dialogs/GeneralSettingsDialog'));
+const AboutDialog = React.lazy(() => import('./dialogs/AboutDialog'));
+const IntroDialog = React.lazy(() => import('./dialogs/IntroDialog'));
+const MenuThemesDialog = React.lazy(() => import('./dialogs/MenuThemesDialog'));
+/* eslint-enable @typescript-eslint/naming-convention */
 
 import * as classes from './App.module.scss';
 const cx = classNames.bind(classes);
@@ -40,13 +41,46 @@ const cx = classNames.bind(classes);
  */
 export default function App({
   sidebarWidths,
+  initialMaximized,
 }: {
   readonly sidebarWidths: SettingsWindowSidebarWidths;
+  readonly initialMaximized: boolean;
 }) {
   const [settingsWindowColorScheme] = useGeneralSetting('settingsWindowColorScheme');
   const [settingsWindowFlavor] = useGeneralSetting('settingsWindowFlavor');
   const backend = useAppState((state) => state.backendInfo);
+  const settingsDialogVisible = useAppState((state) => state.settingsDialogVisible);
+  const aboutDialogVisible = useAppState((state) => state.aboutDialogVisible);
+  const introDialogVisible = useAppState((state) => state.introDialogVisible);
+  const themesDialogVisible = useAppState((state) => state.themesDialogVisible);
   const settingsWindowBanner = backend?.settingsWindowBanner;
+
+  // Keep lazy dialogs mounted after their first open so Modal fade-out transitions play.
+  const [mountedGeneral, setMountedGeneral] = React.useState(settingsDialogVisible);
+  const [mountedAbout, setMountedAbout] = React.useState(aboutDialogVisible);
+  const [mountedIntro, setMountedIntro] = React.useState(introDialogVisible);
+  const [mountedThemes, setMountedThemes] = React.useState(themesDialogVisible);
+
+  React.useEffect(() => {
+    if (settingsDialogVisible) {
+      setMountedGeneral(true);
+    }
+  }, [settingsDialogVisible]);
+  React.useEffect(() => {
+    if (aboutDialogVisible) {
+      setMountedAbout(true);
+    }
+  }, [aboutDialogVisible]);
+  React.useEffect(() => {
+    if (introDialogVisible) {
+      setMountedIntro(true);
+    }
+  }, [introDialogVisible]);
+  React.useEffect(() => {
+    if (themesDialogVisible) {
+      setMountedThemes(true);
+    }
+  }, [themesDialogVisible]);
 
   // Bind global undo/redo shortcuts.
   React.useEffect(() => {
@@ -153,12 +187,14 @@ export default function App({
             </Note>
           </div>
         )}
-        <GeneralSettingsDialog />
-        <AboutDialog />
-        <IntroDialog />
-        <MenuThemesDialog />
+        <React.Suspense fallback={null}>
+          {mountedGeneral ? <GeneralSettingsDialog /> : null}
+          {mountedAbout ? <AboutDialog /> : null}
+          {mountedIntro ? <IntroDialog /> : null}
+          {mountedThemes ? <MenuThemesDialog /> : null}
+        </React.Suspense>
       </div>
-      <WindowControls />
+      <WindowControls initialMaximized={initialMaximized} />
       <Tooltip
         delayShow={500}
         id="main-tooltip"

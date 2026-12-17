@@ -17,13 +17,11 @@ import i18next from 'i18next';
 import classNames from 'classnames/bind';
 import { TbCircleCheck, TbFolderOpen, TbPaletteFilled, TbReload } from 'react-icons/tb';
 import { IoIosSave } from 'react-icons/io';
-import lodash from 'lodash';
 
 import { useAppState, useGeneralSetting } from '../../state';
 
 import {
   Button,
-  ColorButton,
   Dropdown,
   Modal,
   Note,
@@ -32,6 +30,7 @@ import {
   SettingsSpinbutton,
   Swirl,
 } from '../common';
+import ColorButton from '../common/ColorButton';
 import SavePresetDialog from './SavePresetDialog';
 
 import * as classes from './MenuThemesDialog.module.scss';
@@ -58,9 +57,16 @@ const openPresetsDirectory = (themeId: string) => {
 export default function MenuThemesDialog() {
   const themesDialogVisible = useAppState((state) => state.themesDialogVisible);
   const setThemesDialogVisible = useAppState((state) => state.setThemesDialogVisible);
+  const loadMenuThemes = useAppState((state) => state.loadMenuThemes);
 
   const darkMode = useAppState((state) => state.darkMode);
   const themes = useAppState((state) => state.menuThemes);
+
+  React.useEffect(() => {
+    if (themesDialogVisible) {
+      void loadMenuThemes();
+    }
+  }, [themesDialogVisible, loadMenuThemes]);
 
   const [currentThemeID, setCurrentThemeID] = useGeneralSetting('menuTheme');
   const [currentDarkThemeID, setCurrentDarkThemeID] = useGeneralSetting('darkMenuTheme');
@@ -120,10 +126,12 @@ export default function MenuThemesDialog() {
     }
   }, [currentTheme]);
 
-  // Load presets whenever the current theme changes
+  // Load presets only while the dialog is visible.
   React.useEffect(() => {
-    fetchPresets();
-  }, [fetchPresets]);
+    if (themesDialogVisible) {
+      void fetchPresets();
+    }
+  }, [themesDialogVisible, fetchPresets]);
 
   // Handle saving the current theme colors as a preset
   const handleSavePreset = async (presetName: string) => {
@@ -134,11 +142,10 @@ export default function MenuThemesDialog() {
 
     // Compute current colors
     const currentColorOverrides = darkMode && useDarkMode ? darkColors : colors;
-    const currentColors = lodash.merge(
-      {},
-      currentTheme.colors,
-      currentColorOverrides[currentTheme.id]
-    );
+    const currentColors = {
+      ...currentTheme.colors,
+      ...(currentColorOverrides[currentTheme.id] ?? {}),
+    };
 
     await window.settingsAPI.exportMenuThemePreset(
       currentTheme.id,
@@ -147,33 +154,26 @@ export default function MenuThemesDialog() {
     );
   };
 
-  // Listen for preset reload events from the main process
+  // Listen for preset reload events from the main process while open
   React.useEffect(() => {
+    if (!themesDialogVisible) {
+      return;
+    }
+
     const listener = () => {
-      // Re-fetch presets directly
-      if (currentTheme) {
-        (async () => {
-          try {
-            const p = await window.settingsAPI.getMenuThemePresets(currentTheme.id);
-            setPresets(p || []);
-          } catch (e) {
-            console.error('Failed to load presets:', e);
-          }
-        })();
-      }
+      void fetchPresets();
     };
 
     const cleanup = window.settingsAPI.onPresetsChanged(listener);
     return cleanup;
-  }, [currentTheme]);
+  }, [themesDialogVisible, fetchPresets]);
 
   if (currentTheme && Object.keys(currentTheme.colors).length > 0) {
     const currentColorOverrides = darkMode && useDarkMode ? darkColors : colors;
-    const currentColors = lodash.merge(
-      {},
-      currentTheme.colors,
-      currentColorOverrides[currentTheme.id]
-    );
+    const currentColors = {
+      ...currentTheme.colors,
+      ...(currentColorOverrides[currentTheme.id] ?? {}),
+    };
 
     // Build preset options: "Default Colors" + all presets (no placeholder)
     const presetOptions = [
@@ -230,7 +230,7 @@ export default function MenuThemesDialog() {
                 // Apply the selected preset
                 const preset = presets.find((p) => p.name === value);
                 if (preset && preset.colors) {
-                  const overrides = lodash.cloneDeep(currentColorOverrides);
+                  const overrides = structuredClone(currentColorOverrides);
                   if (!overrides[currentTheme.id]) {
                     overrides[currentTheme.id] = {};
                   }
@@ -292,7 +292,7 @@ export default function MenuThemesDialog() {
                 name={key}
                 onChange={(color) => {
                   // Create a new object to avoid mutating the state directly.
-                  const overrides = lodash.cloneDeep(currentColorOverrides);
+                  const overrides = structuredClone(currentColorOverrides);
 
                   if (!overrides[currentTheme.id]) {
                     overrides[currentTheme.id] = {};

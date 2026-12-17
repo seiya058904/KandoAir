@@ -44,14 +44,6 @@ export class CenterText {
    */
   private div: HTMLDivElement;
 
-  /**
-   * We count the number of times the async `show` method is called to know whether it got
-   * called while a previous call was still in progress. If this is the case, we will not
-   * use the text element that was created for the previous call, but instead create a new
-   * one.
-   */
-  private callCount: number = 0;
-
   /** We query this once to compute the amount of lines which fit into the circle. */
   private maxFontSize: number = -1;
 
@@ -60,7 +52,8 @@ export class CenterText {
 
   /**
    * This is used to cache the text elements so that we do not need to create new elements
-   * every time the text changes. Bounded to avoid unbounded detached DOM retention.
+   * every time the text changes. Bounded with LRU eviction to avoid unbounded detached
+   * DOM retention.
    */
   private cache: Map<string, HTMLDivElement> = new Map();
   private static readonly maxCacheEntries = 100;
@@ -90,14 +83,13 @@ export class CenterText {
 
   /** Removes the current text from the container. */
   public hide() {
-    ++this.callCount;
     this.div?.remove();
   }
 
   /**
-   * Updates the center text. The method computes the optimum top padding to vertically
-   * center the text. The text is updated asynchronously, so it will not be updated
-   * immediately.
+   * Updates the center text synchronously inside an isolated containment box so hovered
+   * item labels appear on the very first frame without multi-frame IntersectionObserver
+   * latency.
    *
    * @param text The text to display.
    * @param position The position of the text element relative to the container. Aka the
@@ -105,17 +97,18 @@ export class CenterText {
    * @param quickSelectKey An optional access key for the text element. The first
    *   occurrence of the given character will be underlined.
    */
-  public async show(text: string, position: Vec2, quickSelectKey: string) {
+  public show(text: string, position: Vec2, quickSelectKey: string) {
     if (!this.enabled) {
       return;
     }
 
-    const currentCallCount = ++this.callCount;
-    const key = text + (quickSelectKey ?? '');
+    const key = `${text}\0${quickSelectKey ?? ''}`;
 
-    // If the text is already cached, we can use it directly.
+    // If the text is already cached, refresh LRU order and reuse it directly.
     const cached = this.cache.get(key);
     if (cached) {
+      this.cache.delete(key);
+      this.cache.set(key, cached);
       this.div?.remove();
       this.div = cached;
       this.div.style.transform = `translate(${position.x}px, ${position.y}px)`;
@@ -124,12 +117,12 @@ export class CenterText {
       return;
     }
 
-    // Computing the layout of the text is a rather expensive and slow operation. To avoid
-    // any flickering, we create a staging div that is not visible until the layout is
-    // computed. After the layout is computed, we remove the previous text element and
-    // make the staging div visible.
+    // Isolate layout inside a fixed-size containment box during synchronous measurement,
+    // then clear containment before displaying so themes using overflow:visible or
+    // backdrop-filter pseudo-elements render unchanged.
     const stagingDiv = this.appendWithClass(this.container, 'center-text');
     stagingDiv.style.visibility = 'hidden';
+    stagingDiv.style.contain = 'layout style size';
     stagingDiv.style.width = stagingDiv.style.height = `${this.diameter}px`;
     stagingDiv.style.left = stagingDiv.style.top = `-${this.diameter / 2}px`;
 
@@ -151,14 +144,15 @@ export class CenterText {
     if (quickSelectKey) {
       p.innerHTML = MenuTheme.underlineQuickSelectKey(formattedText, quickSelectKey);
     } else {
-      p.innerText = formattedText;
+      p.textContent = formattedText;
     }
 
     textDiv.appendChild(p);
 
     // We query the initial font size only once for performance reasons.
     if (this.maxFontSize === -1) {
-      this.maxFontSize = parseInt(window.getComputedStyle(p).fontSize, 10);
+      const parsed = parseFloat(window.getComputedStyle(p).fontSize);
+      this.maxFontSize = Number.isFinite(parsed) && parsed > 0 ? parsed : 14;
     }
 
     // First, we reduce the font size until everything fits. We set a minimum font
@@ -169,31 +163,19 @@ export class CenterText {
     // We start with a small top margin to avoid the text being too close to the top of
     // the circle. Else, only one letter would fit into the first line.
     p.style.marginTop = `${fontSize * 0.5}px`;
-    let textHeight = await this.getDivHeight(p);
-    if (currentCallCount !== this.callCount) {
-      stagingDiv.remove();
-      return;
-    }
+    let textHeight = p.getBoundingClientRect().height;
 
     while (textHeight > this.diameter && fontSize > minFontSize) {
       fontSize = fontSize - 1;
       p.style.fontSize = `${fontSize}px`;
-      textHeight = await this.getDivHeight(p);
-      if (currentCallCount !== this.callCount) {
-        stagingDiv.remove();
-        return;
-      }
+      textHeight = p.getBoundingClientRect().height;
     }
 
     // If the text height is still larger than the diameter, reducing the font size did
     // not help. As a last resort, we can try to enable text wrapping inside the words.
     if (textHeight > this.diameter) {
       p.style.wordBreak = 'break-all';
-      textHeight = await this.getDivHeight(p);
-      if (currentCallCount !== this.callCount) {
-        stagingDiv.remove();
-        return;
-      }
+      textHeight = p.getBoundingClientRect().height;
     }
 
     // Now adjust the top margin of the text so that it is vertically centered in the
@@ -208,11 +190,7 @@ export class CenterText {
       // Ten iterations should be enough to find a good position for the text.
       for (let i = 0; i < 10; i++) {
         p.style.marginTop = `${(this.diameter - textHeight) / 2}px`;
-        textHeight = await this.getDivHeight(p);
-        if (currentCallCount !== this.callCount) {
-          stagingDiv.remove();
-          return;
-        }
+        textHeight = p.getBoundingClientRect().height;
 
         // If the text height increased, we got into a tricky situation where the text is
         // hard to center. With the previous padding, fewer lines where used, so the text
@@ -224,11 +202,7 @@ export class CenterText {
           while (fontSize > minFontSize && textHeight > oldHeight) {
             fontSize = fontSize - 1;
             p.style.fontSize = `${fontSize}px`;
-            textHeight = await this.getDivHeight(p);
-            if (currentCallCount !== this.callCount) {
-              stagingDiv.remove();
-              return;
-            }
+            textHeight = p.getBoundingClientRect().height;
           }
 
           break;
@@ -243,7 +217,9 @@ export class CenterText {
       }
     }
 
-    // Cache the text element for future use (FIFO/LRU-bounded).
+    stagingDiv.style.contain = '';
+
+    // Cache the text element for future use (LRU-bounded).
     if (this.cache.size >= CenterText.maxCacheEntries) {
       const oldestKey = this.cache.keys().next().value;
       if (oldestKey !== undefined) {
@@ -252,34 +228,10 @@ export class CenterText {
     }
     this.cache.set(key, stagingDiv);
 
-    // If no new layout computation was started while the current one was still in
-    // progress, we can use the staging div as the new text element. Otherwise, we
-    // remove the staging div from the DOM, as it is no longer needed.
-    if (currentCallCount === this.callCount) {
-      this.div?.remove();
-      this.div = stagingDiv;
-      this.div.style.transform = `translate(${position.x}px, ${position.y}px)`;
-      this.div.style.visibility = 'initial';
-    } else {
-      stagingDiv.remove();
-    }
-  }
-
-  /**
-   * This method returns the height of the given element. We use an IntersectionObserver
-   * to do this asynchronously.
-   *
-   * @param element The element to get the height of.
-   * @returns A promise that resolves to the height of the element.
-   */
-  private getDivHeight(element: HTMLElement): Promise<number> {
-    return new Promise((resolve) => {
-      const observer = new IntersectionObserver((entries) => {
-        observer.disconnect();
-        resolve(entries[0].boundingClientRect.height);
-      });
-      observer.observe(element);
-    });
+    this.div?.remove();
+    this.div = stagingDiv;
+    this.div.style.transform = `translate(${position.x}px, ${position.y}px)`;
+    this.div.style.visibility = 'initial';
   }
 
   /**

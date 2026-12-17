@@ -236,16 +236,17 @@ export default function MenuList() {
                       event.dataTransfer.types.includes('kando/child-path') &&
                       menu.index !== selectedMenu
                     ) {
-                      (event.target as HTMLElement).classList.add(classes.dropping);
+                      event.currentTarget.classList.add(classes.dropping);
                       setDropIndex(menu.index);
                     }
                   }}
                   onDragLeave={(event) => {
                     if (
                       event.dataTransfer.types.includes('kando/child-path') &&
-                      menu.index !== selectedMenu
+                      menu.index !== selectedMenu &&
+                      !event.currentTarget.contains(event.relatedTarget as Node)
                     ) {
-                      (event.target as HTMLElement).classList.remove(classes.dropping);
+                      event.currentTarget.classList.remove(classes.dropping);
                     }
                   }}
                   onDragOver={(event) => {
@@ -269,25 +270,30 @@ export default function MenuList() {
                       event.dataTransfer.types.includes('kando/child-path') &&
                       menu.index !== selectedMenu
                     ) {
-                      const fromPath = JSON.parse(
-                        event.dataTransfer.getData('kando/child-path')
-                      );
+                      event.currentTarget.classList.remove(classes.dropping);
+                      try {
+                        const fromPath = JSON.parse(
+                          event.dataTransfer.getData('kando/child-path')
+                        );
+                        if (!Array.isArray(fromPath)) {
+                          return;
+                        }
+                        const toPath = [0];
 
-                      const toPath = [0];
+                        // We have to make sure that the menu item is moved in the drag-end
+                        // event, because else the drag-end event of the dragged menu item
+                        // will not be triggered as it's removed by the moveMenuItem state
+                        // update.
+                        const handleDragEnd = () => {
+                          moveMenuItem(selectedMenu, fromPath, menu.index, toPath);
+                          window.removeEventListener('dragend', handleDragEnd);
+                        };
 
-                      // We have to make sure that the menu item is moved in the drag-end
-                      // event, because else the drag-end event of the dragged menu item
-                      // will not be triggered as it's removed by the moveMenuItem state
-                      // update.
-                      const handleDragEnd = () => {
-                        moveMenuItem(selectedMenu, fromPath, menu.index, toPath);
-                        window.removeEventListener('dragend', handleDragEnd);
-                      };
-
-                      // Attach a one-time event listener for the dragend event.
-                      window.addEventListener('dragend', handleDragEnd);
-
-                      (event.target as HTMLElement).classList.remove(classes.dropping);
+                        // Attach a one-time event listener for the dragend event.
+                        window.addEventListener('dragend', handleDragEnd);
+                      } catch {
+                        // Ignore malformed drag payloads.
+                      }
                     }
                   }}
                   onKeyDown={(event) => {

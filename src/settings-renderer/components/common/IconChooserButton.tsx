@@ -26,6 +26,8 @@ import {
 } from '.';
 
 import { IconThemeRegistry } from '../../../common/icon-themes/icon-theme-registry';
+import { ensureSimpleIconsStylesheet } from '../../../common/icon-themes/simple-icons-theme';
+import { useAppState } from '../../state';
 
 import * as classes from './IconChooserButton.module.scss';
 
@@ -108,10 +110,25 @@ export default function IconChooserButton(props: Props) {
     };
   }, []);
 
+  const loadInstalledApps = useAppState((state) => state.loadInstalledApps);
   const pickerInfo = IconThemeRegistry.getInstance().getIconPickerInfo(theme);
-  const needsIconIndexes = searchableBuiltInThemes.has(theme);
+  const needsIconIndexes = pickerInfo.type === 'list';
 
-  // Load the search data when a built-in chooser first needs it, including after a
+  // Ensure Simple Icons CSS is loaded before rendering the grid when viewing Simple Icons.
+  React.useEffect(() => {
+    if (isPopoverOpen && (theme === 'simple-icons' || theme === 'simple-icons-colored')) {
+      ensureSimpleIconsStylesheet();
+    }
+  }, [isPopoverOpen, theme]);
+
+  // Enumerate Windows installed apps lazily when the user first switches to System Icons.
+  React.useEffect(() => {
+    if (isPopoverOpen && theme === 'system') {
+      void loadInstalledApps();
+    }
+  }, [isPopoverOpen, theme, loadInstalledApps]);
+
+  // Load the search data when any list chooser first needs it, including after a
   // registry reload has replaced the theme objects.
   React.useEffect(() => {
     if (!isPopoverOpen || !needsIconIndexes || indexesReadyFor === reloadCount) {
@@ -133,7 +150,7 @@ export default function IconChooserButton(props: Props) {
 
   const getPicker = () => {
     if (pickerInfo.type === 'list') {
-      if (needsIconIndexes && indexesReadyFor !== reloadCount) {
+      if (searchableBuiltInThemes.has(theme) && indexesReadyFor !== reloadCount) {
         return null;
       }
       return (

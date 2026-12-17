@@ -11,6 +11,27 @@
 
 import { IconTheme } from './icon-theme-registry';
 
+let simpleIconsStylesheetRequested = false;
+
+/**
+ * Loads the shared Simple Icons stylesheet on demand once per window so windows that
+ * never render Simple Icons skip parsing its 190 KB CSS on startup.
+ */
+export function ensureSimpleIconsStylesheet() {
+  if (simpleIconsStylesheetRequested || typeof document === 'undefined') {
+    return;
+  }
+  simpleIconsStylesheetRequested = true;
+  if (document.getElementById('kando-simple-icons-css')) {
+    return;
+  }
+  const link = document.createElement('link');
+  link.id = 'kando-simple-icons-css';
+  link.rel = 'stylesheet';
+  link.href = '/assets/simple-icons/simple-icons.css';
+  document.head?.appendChild(link);
+}
+
 /**
  * This class implements an icon theme that uses the Simple Icons font as icons. The
  * searchable icon metadata is attached lazily by the settings window so the menu bundle
@@ -47,6 +68,8 @@ export class SimpleIconsTheme implements IconTheme {
    * @returns A div element that contains the icon.
    */
   createIcon(icon: string) {
+    ensureSimpleIconsStylesheet();
+
     const containerDiv = document.createElement('div');
     containerDiv.classList.add('icon-container');
 

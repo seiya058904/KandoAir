@@ -9,8 +9,9 @@
 // SPDX-License-Identifier: MIT
 
 import React from 'react';
-import Markdown from 'react-markdown';
 import classNames from 'classnames/bind';
+
+import { parseMarkdown } from '../../utils/markdown';
 
 import * as classes from './Note.module.scss';
 const cx = classNames.bind(classes);
@@ -55,11 +56,52 @@ type Props = {
  */
 export default function Note(props: Props) {
   const handleLinkClick = (href?: string) => {
-    if (props.onLinkClick && href) {
-      props.onLinkClick(href); // Execute the callback with the link's href
-    } else {
+    if (props.onLinkClick) {
+      props.onLinkClick(href ?? ''); // Execute the callback even when href is empty
+    } else if (href) {
       window.open(href, '_blank'); // Default behavior: open in a new tab
     }
+  };
+
+  const renderMarkdownContent = (text: string) => {
+    const paragraphs = parseMarkdown(text);
+    let nextKey = 0;
+    const allocKey = (prefix: string) => `${prefix}-${++nextKey}`;
+
+    return paragraphs.map((lines) => (
+      <p key={allocKey('p')}>
+        {lines.map((nodes, lineOffset) => (
+          <React.Fragment key={allocKey('l')}>
+            {lineOffset > 0 ? <br /> : null}
+            {nodes.map((node) => {
+              const key = allocKey('n');
+              switch (node.type) {
+                case 'strong':
+                  return <strong key={key}>{node.text}</strong>;
+                case 'em':
+                  return <em key={key}>{node.text}</em>;
+                case 'code':
+                  return <code key={key}>{node.text}</code>;
+                case 'link':
+                  return (
+                    <a
+                      key={key}
+                      href={node.href}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleLinkClick(node.href);
+                      }}>
+                      {node.label}
+                    </a>
+                  );
+                default:
+                  return <React.Fragment key={key}>{node.text}</React.Fragment>;
+              }
+            })}
+          </React.Fragment>
+        ))}
+      </p>
+    ));
   };
 
   return (
@@ -79,25 +121,9 @@ export default function Note(props: Props) {
         marginLeft: props.marginLeft || 0,
         marginRight: props.marginRight || 0,
       }}>
-      {props.useMarkdown ? (
-        <Markdown
-          components={{
-            a: ({ href, children }) => (
-              <a
-                href={href}
-                onClick={(e) => {
-                  e.preventDefault(); // Prevent default link behavior
-                  handleLinkClick(href);
-                }}>
-                {children}
-              </a>
-            ),
-          }}>
-          {props.children as string}
-        </Markdown>
-      ) : (
-        props.children
-      )}
+      {props.useMarkdown && typeof props.children === 'string'
+        ? renderMarkdownContent(props.children)
+        : props.children}
     </div>
   );
 }

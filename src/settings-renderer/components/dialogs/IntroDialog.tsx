@@ -19,7 +19,7 @@ import type { Swiper as SwiperClass } from 'swiper';
 import 'swiper/css';
 import 'swiper/css/effect-cards';
 
-import { useAppState, useGeneralSetting, useMenuSettings } from '../../state';
+import { useAppState, useMenuSettings } from '../../state';
 import { SettingsCheckbox, Modal, Note, Swirl } from '../common';
 
 import * as classes from './IntroDialog.module.scss';
@@ -33,7 +33,6 @@ const cx = classNames.bind(classes);
 export default function IntroDialog() {
   const introDialogVisible = useAppState((state) => state.introDialogVisible);
   const setIntroDialogVisible = useAppState((state) => state.setIntroDialogVisible);
-  const [showIntroductionDialog] = useGeneralSetting('showIntroductionDialog');
   const [activeIndex, setActiveIndex] = React.useState(0);
   const swiperRef = React.useRef<{ swiper: SwiperClass | null }>(null);
   // Kando's text mentions Ctrl+Space. KandoAir chooses another shortcut for the example
@@ -45,13 +44,6 @@ export default function IntroDialog() {
       : i18next.t('settings.introduction-dialog.slide2-text-air', {
           shortcut: shortcut.replace(/\bControl\b/g, 'Ctrl'),
         });
-
-  // Show the introduction dialog if the user has not disabled it in the settings.
-  React.useEffect(() => {
-    if (showIntroductionDialog) {
-      setIntroDialogVisible(true);
-    }
-  }, [showIntroductionDialog, setIntroDialogVisible]);
 
   // Only the video of the visible slide is playing.
   const containerRef = React.useRef<HTMLDivElement>(null);

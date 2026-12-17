@@ -17,7 +17,21 @@ import {
   SelectionSource,
   MenuInteractionType,
   RootMenuItem,
+  MenuThemeDescription,
+  SoundThemeDescription,
+  GeneralSettings,
+  IconThemesInfo,
 } from '../common';
+
+/** Startup payload returned by a single `menu-window.bootstrap` IPC round-trip. */
+export type MenuBootstrapData = {
+  readonly theme: MenuThemeDescription;
+  readonly colors: Record<string, string>;
+  readonly soundTheme: SoundThemeDescription;
+  readonly generalSettings: GeneralSettings;
+  readonly iconThemes: IconThemesInfo;
+  readonly hasSimpleIcons: boolean;
+};
 
 /**
  * These functions are available in the menu window's renderer process. They are available
@@ -25,6 +39,11 @@ import {
  * functions are also be available as `window.commonAPI.<method>`.
  */
 export const MENU_WINDOW_API = {
+  /** Fetches all startup state needed by the menu window in a single IPC call. */
+  bootstrap: (): Promise<MenuBootstrapData> => {
+    return hostBridge.invoke('menu-window.bootstrap');
+  },
+
   /**
    * This will be called by the renderer process when it is fully loaded. This is used to
    * notify the host process that the renderer process is ready to receive messages.

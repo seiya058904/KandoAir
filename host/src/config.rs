@@ -276,6 +276,115 @@ impl GeneralSettings {
     pub fn to_value(&self) -> Value {
         serde_json::to_value(self).unwrap_or_default()
     }
+
+    /// Validates that a backup JSON value represents general settings rather than a menu
+    /// file, an exported menu, or arbitrary unrelated JSON.
+    pub fn validate_backup(value: &Value) -> Result<(), String> {
+        let Some(object) = value.as_object() else {
+            return Err("The file does not contain general settings.".into());
+        };
+        if object.get("menus").is_some_and(Value::is_array)
+            || object.get("root").is_some_and(Value::is_object)
+        {
+            return Err("The selected file appears to contain menus, not general settings.".into());
+        }
+        let defaults = GeneralSettings::default().to_value();
+        let known = defaults.as_object();
+        let has_known_setting = object
+            .keys()
+            .any(|k| k != "version" && known.is_some_and(|map| map.contains_key(k)));
+        if !has_known_setting {
+            return Err("The file does not contain any recognized general settings.".into());
+        }
+        Ok(())
+    }
+
+    /// Returns whether any setting consumed by the menu renderer changed. Updating
+    /// host-only or settings-window-only options should not wake a suspended menu WebView2.
+    pub fn menu_renderer_changed(&self, other: &GeneralSettings) -> bool {
+        let Self {
+            version: _,
+            locale: _,
+            auto_start: _,
+            show_introduction_dialog: _,
+            settings_window_color_scheme: _,
+            settings_window_flavor: _,
+            tray_icon_flavor: _,
+            hardware_acceleration: _,
+            lazy_initialization: _,
+            zoom_factor: _,
+            hide_on_focus_out: _,
+            return_pointer_to_menu_opening_position: _,
+            same_shortcut_behavior: _,
+            menu_theme,
+            dark_menu_theme,
+            menu_theme_colors,
+            dark_menu_theme_colors,
+            enable_dark_mode_for_menu_themes,
+            sound_theme,
+            sound_volume,
+            enable_selection_wedges,
+            underline_quick_select_key,
+            draw_quick_select_key,
+            fade_in_duration,
+            fade_out_duration,
+            enable_menu_animations,
+            enable_pointer_reactive_effects,
+            hide_settings_button,
+            settings_button_position,
+            max_selection_radius,
+            center_dead_zone,
+            min_parent_distance,
+            drag_threshold,
+            keep_input_focus,
+            enable_marking_mode,
+            enable_turbo_mode,
+            warp_mouse,
+            hover_mode_needs_confirmation,
+            trigger_center_click_on_key_release,
+            gesture_min_stroke_length,
+            gesture_min_stroke_angle,
+            gesture_jitter_threshold,
+            gesture_pause_timeout,
+            fixed_stroke_length,
+            rmb_selects_parent,
+            use_default_os_show_settings_hotkey,
+        } = self;
+
+        menu_theme != &other.menu_theme
+            || dark_menu_theme != &other.dark_menu_theme
+            || menu_theme_colors != &other.menu_theme_colors
+            || dark_menu_theme_colors != &other.dark_menu_theme_colors
+            || enable_dark_mode_for_menu_themes != &other.enable_dark_mode_for_menu_themes
+            || sound_theme != &other.sound_theme
+            || sound_volume != &other.sound_volume
+            || enable_selection_wedges != &other.enable_selection_wedges
+            || underline_quick_select_key != &other.underline_quick_select_key
+            || draw_quick_select_key != &other.draw_quick_select_key
+            || fade_in_duration != &other.fade_in_duration
+            || fade_out_duration != &other.fade_out_duration
+            || enable_menu_animations != &other.enable_menu_animations
+            || enable_pointer_reactive_effects != &other.enable_pointer_reactive_effects
+            || hide_settings_button != &other.hide_settings_button
+            || settings_button_position != &other.settings_button_position
+            || max_selection_radius != &other.max_selection_radius
+            || center_dead_zone != &other.center_dead_zone
+            || min_parent_distance != &other.min_parent_distance
+            || drag_threshold != &other.drag_threshold
+            || keep_input_focus != &other.keep_input_focus
+            || enable_marking_mode != &other.enable_marking_mode
+            || enable_turbo_mode != &other.enable_turbo_mode
+            || warp_mouse != &other.warp_mouse
+            || hover_mode_needs_confirmation != &other.hover_mode_needs_confirmation
+            || trigger_center_click_on_key_release != &other.trigger_center_click_on_key_release
+            || gesture_min_stroke_length != &other.gesture_min_stroke_length
+            || gesture_min_stroke_angle != &other.gesture_min_stroke_angle
+            || gesture_jitter_threshold != &other.gesture_jitter_threshold
+            || gesture_pause_timeout != &other.gesture_pause_timeout
+            || fixed_stroke_length != &other.fixed_stroke_length
+            || rmb_selects_parent != &other.rmb_selects_parent
+            || use_default_os_show_settings_hotkey != &other.use_default_os_show_settings_hotkey
+    }
 }
 
 // ------------------------------------------------------------------------------------ //
@@ -550,7 +659,7 @@ fn opt_i32_of(value: &Value, key: &str) -> Option<i32> {
     value
         .get(key)
         .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f.round() as i64)))
-        .map(|n| n as i32)
+        .map(|n| n.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
 }
 
 /// Converts one Kando workflow action into a KandoAir action. Control actions (like
@@ -802,20 +911,57 @@ pub fn read_json(path: &Path) -> Result<Option<Value>, String> {
     }
 }
 
-/// Writes a JSON file atomically: the content is written to a temporary file which then
-/// replaces the original.
+/// Writes a JSON file atomically: the content is written to a temporary file beside the
+/// target which then replaces the original, retrying briefly on transient Windows
+/// sharing conflicts (e.g. antivirus or sync clients).
 pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    let temp = path.with_extension("json.tmp");
-    {
-        let mut file = fs::File::create(&temp).map_err(|e| e.to_string())?;
-        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
+    let mut temp_os = path.as_os_str().to_os_string();
+    temp_os.push(".tmp");
+    let temp = PathBuf::from(temp_os);
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    })();
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&temp);
+        return Err(e.to_string());
     }
-    fs::rename(&temp, path).map_err(|e| e.to_string())
+
+    for attempt in 0..5 {
+        match fs::rename(&temp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt < 4 => {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                let _ = e;
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&temp);
+                return Err(e.to_string());
+            }
+        }
+    }
+    unreachable!()
+}
+
+fn sanitize_version_segment(version: &str) -> String {
+    let cleaned: String = version
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    let cleaned = cleaned.trim_matches('.');
+    if cleaned.is_empty() {
+        "unknown".into()
+    } else {
+        cleaned.to_string()
+    }
 }
 
 /// If the given file was written by another version, a copy is stored in the backups
@@ -828,11 +974,12 @@ pub fn backup_if_version_differs(path: &Path, value: &Value, backup_dir: &Path) 
     if version == VERSION {
         return;
     }
+    let safe_version = sanitize_version_segment(version);
     let name = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("settings");
-    let target = backup_dir.join(format!("{name}-{version}.json"));
+    let target = backup_dir.join(format!("{name}-{safe_version}.json"));
     if target.exists() {
         return;
     }
@@ -1112,5 +1259,47 @@ mod tests {
             let action = action_from_value(&value).expect(kind);
             assert_eq!(serde_json::to_value(&action).unwrap()["type"], kind);
         }
+    }
+
+    #[test]
+    fn general_settings_backup_validation_rejects_wrong_files() {
+        assert!(GeneralSettings::validate_backup(&json!({ "locale": "en" })).is_ok());
+        assert!(GeneralSettings::validate_backup(&json!({ "menus": [] })).is_err());
+        assert!(GeneralSettings::validate_backup(&json!({ "root": {} })).is_err());
+        assert!(GeneralSettings::validate_backup(&json!({ "version": "0.1.1" })).is_err());
+        assert!(GeneralSettings::validate_backup(&json!([1, 2, 3])).is_err());
+    }
+
+    #[test]
+    fn menu_renderer_change_detection_skips_host_only_fields() {
+        let base = GeneralSettings::default();
+        let mut host_only = base.clone();
+        host_only.tray_icon_flavor = "white".into();
+        host_only.settings_window_flavor = "sakura-dark".into();
+        host_only.show_introduction_dialog = false;
+        host_only.auto_start = true;
+        assert!(!host_only.menu_renderer_changed(&base));
+
+        let mut menu_field = base.clone();
+        menu_field.fade_in_duration = 50.0;
+        assert!(menu_field.menu_renderer_changed(&base));
+    }
+
+    #[test]
+    fn version_segments_are_sanitized_against_path_traversal() {
+        assert_eq!(sanitize_version_segment("0.1.0-beta_1"), "0.1.0-beta_1");
+        assert_eq!(sanitize_version_segment("../../evil"), "evil");
+        assert_eq!(sanitize_version_segment("..."), "unknown");
+    }
+
+    #[test]
+    fn write_json_preserves_custom_extensions_and_cleans_temp_file() {
+        let dir = std::env::temp_dir().join(format!("kandoair-write-json-{}", std::process::id()));
+        let target = dir.join("backup.custom");
+        write_json(&target, &json!({ "ok": true })).unwrap();
+        assert_eq!(read_json(&target).unwrap(), Some(json!({ "ok": true })));
+        assert!(!dir.join("backup.custom.tmp").exists());
+        let _ = fs::remove_file(&target);
+        let _ = fs::remove_dir(&dir);
     }
 }

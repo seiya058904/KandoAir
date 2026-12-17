@@ -16,14 +16,19 @@ import { IconThemeRegistry } from '../../common/icon-themes/icon-theme-registry'
 import { SimpleIconsTheme } from '../../common/icon-themes/simple-icons-theme';
 import { MaterialSymbolsTheme } from '../../common/icon-themes/material-symbols-theme';
 import { EmojiTheme } from '../../common/icon-themes/emoji-theme';
+import { FileIconTheme } from '../../common/icon-themes/file-icon-theme';
+import { SystemTheme } from '../../common/icon-themes/system-theme';
 
 let simpleIconsList: Array<{ title: string; slug: string }> | null = null;
 let simpleIconsTitles: Map<string, string> | null = null;
 let materialSymbolNames: Array<string> | null = null;
 let emojiEntries: Array<Array<string>> | null = null;
 
-/** Attaches searchable indexes to the current built-in themes on first use of the picker. */
+/** Attaches searchable indexes to the current themes on first use of the picker. */
 export function attachIconPickerData() {
+  FileIconTheme.setFilterIcons((icons, searchTerm) => matchSorter(icons, searchTerm));
+  SystemTheme.setFilterIcons((icons, searchTerm) => matchSorter(icons, searchTerm));
+
   const themes = IconThemeRegistry.getInstance().getThemes();
 
   const ensureSimpleIcons = () => {

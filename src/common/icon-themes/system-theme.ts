@@ -8,9 +8,12 @@
 // SPDX-FileCopyrightText: Simon Schneegans <code@simonschneegans.de>
 // SPDX-License-Identifier: MIT
 
-import { matchSorter } from 'match-sorter';
-
 import { IconTheme } from './icon-theme-registry';
+
+const defaultFilter = (icons: string[], searchTerm: string) =>
+  searchTerm
+    ? icons.filter((icon) => icon.toLowerCase().includes(searchTerm.toLowerCase()))
+    : icons;
 
 /**
  * This icon theme shows the icons of installed applications. In KandoAir, the icons are
@@ -19,7 +22,16 @@ import { IconTheme } from './icon-theme-registry';
  * setIconNames().
  */
 export class SystemTheme implements IconTheme {
+  private static filterIconsFn: (icons: string[], searchTerm: string) => Array<string> =
+    defaultFilter;
   private iconNames: Array<string> = [];
+
+  /** Attaches the fuzzy-search filter implementation (used by the settings window). */
+  public static setFilterIcons(
+    fn: (icons: string[], searchTerm: string) => Array<string>
+  ) {
+    SystemTheme.filterIconsFn = fn;
+  }
 
   get name() {
     return 'System Icons';
@@ -62,7 +74,8 @@ export class SystemTheme implements IconTheme {
     return {
       type: 'list' as const,
       usesTextColor: false,
-      listIcons: (searchTerm: string) => matchSorter(this.iconNames, searchTerm),
+      listIcons: (searchTerm: string) =>
+        SystemTheme.filterIconsFn(this.iconNames, searchTerm),
     };
   }
 }

@@ -23,9 +23,18 @@ const FALLBACKS: &[(&str, &[&str])] = &[
     ("de-AT", &["de", "en"]),
     ("zh-CN", &["zh-Hans", "en"]),
     ("zh-TW", &["zh-Hant", "en"]),
+    ("zh-HK", &["zh-Hant", "en"]),
+    ("zh-MO", &["zh-Hant", "en"]),
     ("zh", &["zh-Hans", "en"]),
     ("pt", &["pt-BR", "en"]),
 ];
+
+fn valid_locale_segment(code: &str) -> bool {
+    !code.is_empty()
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
 
 pub struct I18n {
     /// The requested language, e.g. "zh-CN".
@@ -110,6 +119,9 @@ impl I18n {
 
         let mut data = Vec::new();
         for code in resolution_order(&current) {
+            if !valid_locale_segment(&code) {
+                continue;
+            }
             let file = locales_dir.join(&code).join("translation.json");
             if let Ok(text) = std::fs::read_to_string(&file) {
                 match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
@@ -166,9 +178,20 @@ mod tests {
     fn resolution_follows_kando_fallbacks() {
         assert_eq!(resolution_order("zh-CN"), ["zh-CN", "zh", "zh-Hans", "en"]);
         assert_eq!(resolution_order("zh-SG"), ["zh-SG", "zh", "zh-Hans", "en"]);
+        assert_eq!(resolution_order("zh-HK"), ["zh-HK", "zh", "zh-Hant", "en"]);
+        assert_eq!(resolution_order("zh-MO"), ["zh-MO", "zh", "zh-Hant", "en"]);
         assert_eq!(resolution_order("de-AT"), ["de-AT", "de", "en"]);
         assert_eq!(resolution_order("fr"), ["fr", "en"]);
         assert_eq!(resolution_order("pt"), ["pt", "pt-BR", "en"]);
+    }
+
+    #[test]
+    fn locale_segments_reject_path_traversal() {
+        assert!(valid_locale_segment("zh-Hans"));
+        assert!(valid_locale_segment("pt-BR"));
+        assert!(!valid_locale_segment(""));
+        assert!(!valid_locale_segment("../en"));
+        assert!(!valid_locale_segment(r"..\..\Windows"));
     }
 
     /// Every key the host looks up must exist in English and Chinese.

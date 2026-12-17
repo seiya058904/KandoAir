@@ -30,6 +30,8 @@ fn filters_of(options: &Value) -> Vec<(HSTRING, HSTRING)> {
                         .as_array()?
                         .iter()
                         .filter_map(|e| e.as_str())
+                        .map(str::trim)
+                        .filter(|e| !e.is_empty())
                         .map(|e| {
                             if e == "*" {
                                 "*.*".to_string()
@@ -38,11 +40,21 @@ fn filters_of(options: &Value) -> Vec<(HSTRING, HSTRING)> {
                             }
                         })
                         .collect();
+                    if extensions.is_empty() {
+                        return None;
+                    }
                     Some((HSTRING::from(name), HSTRING::from(extensions.join(";"))))
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn default_extension(options: &Value) -> Option<String> {
+    let (_, spec) = filters_of(options).into_iter().next()?;
+    let first = spec.to_string_lossy();
+    let ext = first.strip_prefix("*.")?.split(';').next()?.trim();
+    (!ext.is_empty() && ext != "*").then(|| ext.to_string())
 }
 
 fn apply_common(dialog: &IFileDialog, options: &Value) -> windows::core::Result<()> {
@@ -125,11 +137,8 @@ pub fn save_file(owner: HWND, options: &Value) -> Option<String> {
         let _ = dialog.SetOptions(flags);
         let base: IFileDialog = windows::core::Interface::cast(&dialog).ok()?;
         let _ = apply_common(&base, options);
-        if let Some(ext) = filters_of(options).first() {
-            let first = ext.1.to_string_lossy();
-            if let Some(e) = first.strip_prefix("*.").and_then(|e| e.split(';').next()) {
-                let _ = dialog.SetDefaultExtension(&HSTRING::from(e));
-            }
+        if let Some(ext) = default_extension(options) {
+            let _ = dialog.SetDefaultExtension(&HSTRING::from(ext));
         }
         dialog.Show(Some(owner)).ok()?;
         result_path(&base)
@@ -204,4 +213,23 @@ pub fn message(
         }
     }
     pressed == CONFIRM
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn default_extension_ignores_wildcards_and_empty_filters() {
+        let json_opts = json!({ "filters": [{ "name": "JSON", "extensions": ["json"] }] });
+        assert_eq!(default_extension(&json_opts), Some("json".into()));
+
+        let all_files = json!({ "filters": [{ "name": "All", "extensions": ["*"] }] });
+        assert_eq!(default_extension(&all_files), None);
+
+        let empty_exts = json!({ "filters": [{ "name": "Empty", "extensions": [] }] });
+        assert!(filters_of(&empty_exts).is_empty());
+        assert_eq!(default_extension(&empty_exts), None);
+    }
 }

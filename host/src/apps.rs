@@ -9,6 +9,7 @@
 //! icons on demand. Rendered icons are cached as PNG files on disk.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::SIZE;
@@ -148,8 +149,13 @@ pub fn cache_file(cache_dir: &Path, name: &str) -> PathBuf {
     cache_dir.join(format!("{:016x}.png", hash(name)))
 }
 
-/// Renders the icon of an app (by AppUserModelID) as PNG.
-pub fn render_icon(app_id: &str, size: i32) -> Option<Vec<u8>> {
+/// Renders the icon of an app (by AppUserModelID) as PNG, optionally reusing a
+/// thread-owned WIC factory (which the caller must drop before `CoUninitialize`).
+pub fn render_icon_with_factory(
+    app_id: &str,
+    size: i32,
+    wic_factory: &mut Option<IWICImagingFactory>,
+) -> Option<Vec<u8>> {
     unsafe {
         let path = windows::core::HSTRING::from(format!("shell:AppsFolder\\{app_id}"));
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(&path, None).ok()?;
@@ -159,13 +165,16 @@ pub fn render_icon(app_id: &str, size: i32) -> Option<Vec<u8>> {
                 SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
             )
             .ok()?;
-        let result = bitmap_to_png(bitmap);
+        let result = bitmap_to_png(bitmap, wic_factory);
         let _ = DeleteObject(bitmap.into());
         result
     }
 }
 
-unsafe fn bitmap_to_png(bitmap: HBITMAP) -> Option<Vec<u8>> {
+unsafe fn bitmap_to_png(
+    bitmap: HBITMAP,
+    wic_factory: &mut Option<IWICImagingFactory>,
+) -> Option<Vec<u8>> {
     unsafe {
         let mut info = BITMAP::default();
         if GetObjectW(
@@ -176,12 +185,17 @@ unsafe fn bitmap_to_png(bitmap: HBITMAP) -> Option<Vec<u8>> {
         {
             return None;
         }
-        let (width, height) = (info.bmWidth, info.bmHeight.abs());
+        let width = u32::try_from(info.bmWidth).ok().filter(|&w| w > 0)?;
+        let height = info.bmHeight.unsigned_abs();
+        if height == 0 || width > 4096 || height > 4096 {
+            return None;
+        }
+        let byte_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
         let mut header = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -189,13 +203,16 @@ unsafe fn bitmap_to_png(bitmap: HBITMAP) -> Option<Vec<u8>> {
             },
             ..Default::default()
         };
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let mut pixels = vec![0u8; byte_len];
         let dc = GetDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
         let lines = GetDIBits(
             dc,
             bitmap,
             0,
-            height as u32,
+            height,
             Some(pixels.as_mut_ptr() as *mut _),
             &mut header,
             DIB_RGB_COLORS,
@@ -213,15 +230,23 @@ unsafe fn bitmap_to_png(bitmap: HBITMAP) -> Option<Vec<u8>> {
                 }
             }
         }
-        encode_png(width as u32, height as u32, &pixels)
+        encode_png(width, height, &pixels, wic_factory)
     }
 }
 
-/// Encodes 32-bit BGRA pixels as PNG using WIC.
-fn encode_png(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
+/// Encodes 32-bit BGRA pixels as PNG using WIC, reusing `wic_factory` across calls.
+fn encode_png(
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+    wic_factory: &mut Option<IWICImagingFactory>,
+) -> Option<Vec<u8>> {
     unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        if wic_factory.is_none() {
+            *wic_factory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
+        }
+        let factory = wic_factory.as_ref()?;
         let stream = SHCreateMemStream(None)?;
         let encoder = factory
             .CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())
@@ -257,18 +282,39 @@ fn encode_png(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+static ICON_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn write_cache_atomic(file: &Path, bytes: &[u8]) {
+    let Some(dir) = file.parent() else { return };
+    let _ = std::fs::create_dir_all(dir);
+    let seq = ICON_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".icon-{}-{seq}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        log!("failed to write temp icon cache {}: {e}", tmp.display());
+        return;
+    }
+    if let Err(e) = std::fs::rename(&tmp, file) {
+        let _ = std::fs::remove_file(&tmp);
+        if !file.exists() {
+            log!("failed to commit icon cache {}: {e}", file.display());
+        }
+    }
+}
+
 /// Returns the PNG icon of an app by display name, from the disk cache or by rendering it.
-pub fn icon_for_name(cache_dir: &Path, name: &str) -> Option<Vec<u8>> {
+pub fn icon_for_name_with_factory(
+    cache_dir: &Path,
+    name: &str,
+    wic_factory: &mut Option<IWICImagingFactory>,
+) -> Option<Vec<u8>> {
     let file = cache_file(cache_dir, name);
     if let Ok(bytes) = std::fs::read(&file) {
         return Some(bytes);
     }
     let app = find(name)?;
-    let bytes = render_icon(&app.id, 128)?;
-    let _ = std::fs::create_dir_all(cache_dir);
-    if let Err(e) = std::fs::write(&file, &bytes) {
-        log!("failed to cache icon {}: {e}", file.display());
-    }
+    let bytes = render_icon_with_factory(&app.id, 128, wic_factory)?;
+    write_cache_atomic(&file, &bytes);
     Some(bytes)
 }
 

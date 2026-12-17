@@ -68,11 +68,10 @@ export default function Spinbutton(props: Props) {
   // is called when the user presses Enter after typing a value, when the user clicks outside
   // of the button, or when the user uses one of the plus or minus buttons.
   const emitChange = (change: number) => {
-    let newValue = props.min || 0;
-
-    if (value !== '') {
-      newValue = parseFloat((parseFloat(value) + change).toFixed(10));
-    }
+    const parsed = parseFloat(value);
+    let newValue = Number.isFinite(parsed)
+      ? parseFloat((parsed + change).toFixed(10))
+      : (props.min ?? 0);
 
     if (props.min !== undefined && newValue < props.min) {
       newValue = props.min;
@@ -89,9 +88,11 @@ export default function Spinbutton(props: Props) {
     if (newValue === props.initialValue) {
       setValue(newValue.toString());
     } else {
-      props.onChange(newValue);
+      props.onChange?.(newValue);
     }
   };
+
+  const parsedValue = parseFloat(value);
 
   return (
     <SettingsRow info={props.info} label={props.label}>
@@ -102,7 +103,8 @@ export default function Spinbutton(props: Props) {
           icon={<TbMinus />}
           isDisabled={
             props.isDisabled ||
-            parseFloat(value) <= (props.min === undefined ? -Infinity : props.min)
+            (Number.isFinite(parsedValue) &&
+              parsedValue <= (props.min === undefined ? -Infinity : props.min))
           }
           size="small"
           onClick={() => emitChange(-(props.step || 1))}
@@ -130,7 +132,8 @@ export default function Spinbutton(props: Props) {
           icon={<TbPlus />}
           isDisabled={
             props.isDisabled ||
-            parseFloat(value) >= (props.max === undefined ? Infinity : props.max)
+            (Number.isFinite(parsedValue) &&
+              parsedValue >= (props.max === undefined ? Infinity : props.max))
           }
           size="small"
           onClick={() => emitChange(props.step || 1)}

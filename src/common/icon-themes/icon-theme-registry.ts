@@ -11,6 +11,7 @@
 import { EventEmitter } from 'events';
 
 import { WindowWithAPIs } from '../common-window-api';
+import type { IconThemesInfo } from '../index';
 declare const window: WindowWithAPIs;
 
 import { SimpleIconsTheme } from './simple-icons-theme';
@@ -116,7 +117,7 @@ export class IconThemeRegistry extends EventEmitter {
    * reload). If only the system icons should be reloaded, use `reloadSystemIcons`
    * instead.
    */
-  public async init() {
+  public async init(prefetchedInfo?: IconThemesInfo) {
     this.iconThemes.clear();
 
     // Add the built-in icon themes.
@@ -127,7 +128,7 @@ export class IconThemeRegistry extends EventEmitter {
     this.iconThemes.set('base64', new Base64Theme());
 
     // Add an icon theme for all icon themes in the user's icon theme directory.
-    const info = await window.commonAPI.getIconThemes();
+    const info = prefetchedInfo ?? (await window.commonAPI.getIconThemes());
     this._userIconThemeDirectory = info.userIconDirectory;
     for (const theme of info.fileIconThemes) {
       this.iconThemes.set(theme.name, new FileIconTheme(theme));

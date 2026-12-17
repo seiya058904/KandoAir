@@ -21,10 +21,12 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
+    IsWindow,
 };
 
 use crate::config::MacroEvent;
 use crate::keycodes;
+use crate::log;
 use crate::shell;
 use crate::themes;
 
@@ -39,23 +41,59 @@ pub struct Placeholders {
 }
 
 impl Placeholders {
+    /// Expands placeholders in a single pass so substituted values (for instance a window
+    /// title containing `{{pointer_x}}`) are never re-expanded.
+    fn expand(&self, text: &str, encode_uri: bool) -> String {
+        if !text.contains("{{") {
+            return text.to_string();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find("{{") {
+            out.push_str(&rest[..start]);
+            let after_open = &rest[start + 2..];
+            let Some(end) = after_open.find("}}") else {
+                out.push_str(&rest[start..]);
+                return out;
+            };
+            let key = &after_open[..end];
+            match key {
+                "app_name" => {
+                    if encode_uri {
+                        out.push_str(&themes::encode_path_segment(&self.app_name));
+                    } else {
+                        out.push_str(&self.app_name);
+                    }
+                }
+                "window_name" => {
+                    if encode_uri {
+                        out.push_str(&themes::encode_path_segment(&self.window_name));
+                    } else {
+                        out.push_str(&self.window_name);
+                    }
+                }
+                "pointer_x" => out.push_str(&self.pointer_x.to_string()),
+                "pointer_y" => out.push_str(&self.pointer_y.to_string()),
+                _ => {
+                    out.push_str("{{");
+                    out.push_str(key);
+                    out.push_str("}}");
+                }
+            }
+            rest = &after_open[end + 2..];
+        }
+        out.push_str(rest);
+        out
+    }
+
     pub fn apply(&self, text: &str) -> String {
-        text.replace("{{app_name}}", &self.app_name)
-            .replace("{{window_name}}", &self.window_name)
-            .replace("{{pointer_x}}", &self.pointer_x.to_string())
-            .replace("{{pointer_y}}", &self.pointer_y.to_string())
+        self.expand(text, false)
     }
 
     /// Replaces placeholders for URI templates, percent-encoding text values so spaces,
     /// `&`, `#`, `?` and non-ASCII characters do not break URL parsing.
     pub fn apply_uri(&self, uri: &str) -> String {
-        uri.replace("{{app_name}}", &themes::encode_path_segment(&self.app_name))
-            .replace(
-                "{{window_name}}",
-                &themes::encode_path_segment(&self.window_name),
-            )
-            .replace("{{pointer_x}}", &self.pointer_x.to_string())
-            .replace("{{pointer_y}}", &self.pointer_y.to_string())
+        self.expand(uri, true)
     }
 }
 
@@ -195,6 +233,23 @@ fn read_stderr(pipe: &mut impl Read, stop: &AtomicBool, tx: Sender<Vec<u8>>) {
     }
 }
 
+/// Drains a reader to EOF while retaining at most `MAX_STDERR` bytes for error messages.
+fn read_stderr_bounded(pipe: &mut impl Read) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut buf = [0u8; 512];
+    loop {
+        let n = match pipe.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        if output.len() < MAX_STDERR {
+            let take = n.min(MAX_STDERR - output.len());
+            output.extend_from_slice(&buf[..take]);
+        }
+    }
+    output
+}
+
 /// Runs a command with `cmd.exe /d /s /c` without a console window. Detached commands are
 /// considered successful if they are still running after one second; their error output
 /// is drained in the background. Attached commands are awaited.
@@ -207,30 +262,30 @@ pub fn execute_command(
     if command.is_empty() {
         return Err(Failure::NotFound(String::new()));
     }
-    let home = std::env::var_os("USERPROFILE").unwrap_or_default();
     let flags = if detached {
         DETACHED_PROCESS.0 | CREATE_NEW_PROCESS_GROUP.0
     } else {
         CREATE_NO_WINDOW.0
     };
 
-    let mut child = Command::new("cmd.exe")
-        .raw_arg(format!("/d /s /c \"{command}\""))
-        .current_dir(home)
+    let mut cmd = Command::new("cmd.exe");
+    cmd.raw_arg(format!("/d /s /c \"{command}\""))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .creation_flags(flags)
-        .spawn()
-        .map_err(|e| Failure::Other(e.to_string()))?;
+        .creation_flags(flags);
+    if let Some(home) = std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()) {
+        cmd.current_dir(home);
+    }
+    let mut child = cmd.spawn().map_err(|e| Failure::Other(e.to_string()))?;
 
     let mut stderr = child.stderr.take();
 
     if !detached {
-        let mut output = Vec::new();
-        if let Some(pipe) = stderr.as_mut() {
-            let _ = pipe.read_to_end(&mut output);
-        }
+        let output = stderr
+            .as_mut()
+            .map(read_stderr_bounded)
+            .unwrap_or_default();
         let status = child.wait().map_err(|e| Failure::Other(e.to_string()))?;
         return if status.success() {
             Ok(())
@@ -317,12 +372,22 @@ fn modifiers_held() -> bool {
 }
 
 /// Waits until the target window is in the foreground, its thread has a focus window and
-/// no modifier keys are physically held (each step with a timeout).
-pub fn wait_for_target(target: HWND) {
+/// no modifier keys are physically held (each step with a timeout). Returns `true` only if
+/// `target` is still valid and holds the foreground when ready for key injection.
+pub fn wait_for_target(target: HWND) -> bool {
+    if !unsafe { IsWindow(Some(target)) }.as_bool() {
+        return false;
+    }
     let start = Instant::now();
     let limit = Duration::from_millis(300);
     while unsafe { GetForegroundWindow() } != target && start.elapsed() < limit {
+        if !unsafe { IsWindow(Some(target)) }.as_bool() {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(5));
+    }
+    if unsafe { GetForegroundWindow() } != target {
+        return false;
     }
 
     // UWP ApplicationFrameWindow and desktop windows host focus on a separate thread or
@@ -363,6 +428,8 @@ pub fn wait_for_target(target: HWND) {
     while modifiers_held() && start.elapsed() < limit {
         std::thread::sleep(Duration::from_millis(5));
     }
+
+    unsafe { IsWindow(Some(target)).as_bool() && GetForegroundWindow() == target }
 }
 
 /// Presses all keys in order and then releases them in reverse order (main key before
@@ -384,8 +451,9 @@ pub fn simulate_hotkey(target: HWND, codes: &[u16]) -> Result<(), Failure> {
     {
         return Err(Failure::TargetElevated);
     }
-    if !target.is_invalid() {
-        wait_for_target(target);
+    if !target.is_invalid() && !wait_for_target(target) {
+        log!("aborted hotkey simulation: target window did not regain foreground");
+        return Ok(());
     }
     send_hotkey(codes);
     Ok(())
@@ -426,8 +494,9 @@ pub fn simulate_macro(target: HWND, keys: &[MacroKey]) -> Result<(), Failure> {
     {
         return Err(Failure::TargetElevated);
     }
-    if !target.is_invalid() {
-        wait_for_target(target);
+    if !target.is_invalid() && !wait_for_target(target) {
+        log!("aborted macro simulation: target window did not regain foreground");
+        return Ok(());
     }
     for key in keys {
         if key.delay_ms > 0 {
@@ -458,17 +527,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn placeholders_are_replaced() {
+    fn placeholders_are_replaced_in_a_single_pass() {
         let p = Placeholders {
-            app_name: "code.exe".into(),
-            window_name: "main.rs".into(),
+            app_name: "{{window_name}}".into(),
+            window_name: "note {{pointer_x}} & #1".into(),
             pointer_x: 10,
             pointer_y: -5,
         };
         assert_eq!(
-            p.apply("x {{app_name}} {{window_name}} {{pointer_x}},{{pointer_y}}"),
-            "x code.exe main.rs 10,-5"
+            p.apply("x {{app_name}} | {{window_name}} | {{pointer_x}},{{pointer_y}} | {{unknown}}"),
+            "x {{window_name}} | note {{pointer_x}} & #1 | 10,-5 | {{unknown}}"
         );
+        assert_eq!(
+            p.apply_uri("https://example.com/?a={{app_name}}&w={{window_name}}&x={{pointer_x}}"),
+            "https://example.com/?a=%7B%7Bwindow_name%7D%7D&w=note%20%7B%7Bpointer_x%7D%7D%20%26%20%231&x=10"
+        );
+    }
+
+    #[test]
+    fn attached_stderr_is_drained_with_a_byte_cap() {
+        let mut pipe = std::io::Cursor::new(vec![b'z'; MAX_STDERR * 3]);
+        let captured = read_stderr_bounded(&mut pipe);
+        assert_eq!(pipe.position(), (MAX_STDERR * 3) as u64);
+        assert_eq!(captured.len(), MAX_STDERR);
     }
 
     #[test]

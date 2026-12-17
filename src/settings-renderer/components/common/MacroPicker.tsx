@@ -46,6 +46,7 @@ type Props = {
 export default function MacroPicker(props: Props) {
   const [textValue, setTextValue] = React.useState(convertToString(props.initialValue));
   const [recording, setRecording] = React.useState(false);
+  const containerRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
 
   // Update the value when the initialValue prop changes. This is necessary because the
@@ -56,7 +57,7 @@ export default function MacroPicker(props: Props) {
   );
 
   return (
-    <div className={classes.macroPicker}>
+    <div ref={containerRef} className={classes.macroPicker}>
       <textarea
         ref={inputRef}
         className={cx({ recording, invalid: !convertToMacro(textValue) })}
@@ -64,10 +65,12 @@ export default function MacroPicker(props: Props) {
         spellCheck="false"
         value={textValue}
         onBlur={(event) => {
-          // If the user clicked the record button, the next focused element is the
-          // button. In this case, we ignore this event and handle stopping the
-          // recording in the button's onClick handler.
-          if (event.relatedTarget) {
+          // If the user clicked this picker's record button, ignore blur and let
+          // the button's onClick handler stop or start recording.
+          if (
+            event.relatedTarget &&
+            containerRef.current?.contains(event.relatedTarget as Node)
+          ) {
             return;
           }
 
@@ -147,15 +150,26 @@ function normalizeInput(input: string): string {
     return input;
   }
 
+  if (!Array.isArray(macro)) {
+    return input;
+  }
+
   // Each element must be an object with a type and a key.
   macro.forEach((event: MacroEvent) => {
-    if (event.key) {
+    if (!event || typeof event !== 'object') {
+      return;
+    }
+
+    if (event.key && typeof event.key === 'string') {
       event.key = fixKeyCodeCase(event.key);
     }
 
     // If a delay is given, it must be a number.
     if (event.delay && typeof event.delay === 'string') {
-      event.delay = parseInt(event.delay);
+      const parsedDelay = parseInt(event.delay, 10);
+      if (Number.isFinite(parsedDelay)) {
+        event.delay = parsedDelay;
+      }
     }
 
     // The type must be spelled either 'keyDown' or 'keyUp'. We fix the case here.
@@ -177,7 +191,15 @@ function normalizeInput(input: string): string {
  * @param event The KeyboardEvent to get the macro for.
  */
 function recordInput(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-  const macro = JSON5.parse('[' + event.currentTarget.value + ']' || '[]');
+  let macro: MacroEvent[] = [];
+  try {
+    const parsed = JSON5.parse('[' + event.currentTarget.value + ']');
+    if (Array.isArray(parsed)) {
+      macro = parsed;
+    }
+  } catch {
+    macro = [];
+  }
 
   macro.push({
     type: event.type === 'keydown' ? 'keyDown' : 'keyUp',
@@ -225,8 +247,16 @@ function convertToMacro(input: string): MacroEvent[] | null {
     return null;
   }
 
+  if (!Array.isArray(macro)) {
+    return null;
+  }
+
   // Each element must be an object with a type and a key.
   const valid = macro.every((event: MacroEvent) => {
+    if (!event || typeof event !== 'object') {
+      return false;
+    }
+
     // There must be a key property.
     if (
       event.key === undefined ||
@@ -245,8 +275,11 @@ function convertToMacro(input: string): MacroEvent[] | null {
       return false;
     }
 
-    // If a delay is given, it must be a number.
-    if (event.delay !== undefined && typeof event.delay !== 'number') {
+    // If a delay is given, it must be a finite number.
+    if (
+      event.delay !== undefined &&
+      (typeof event.delay !== 'number' || !Number.isFinite(event.delay))
+    ) {
       return false;
     }
 

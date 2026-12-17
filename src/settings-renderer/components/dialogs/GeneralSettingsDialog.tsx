@@ -32,8 +32,8 @@ import {
   Modal,
   Note,
   Swirl,
-  Blossom,
 } from '../common';
+import Blossom from '../common/Blossom';
 import classNames from 'classnames/bind';
 import { CSSTransition, TransitionGroup } from 'react-transition-group';
 import * as classes from './GeneralSettingsDialog.module.scss';
@@ -45,7 +45,14 @@ export default function GeneralSettingsDialog() {
 
   const settingsDialogVisible = useAppState((state) => state.settingsDialogVisible);
   const setSettingsDialogVisible = useAppState((state) => state.setSettingsDialogVisible);
+  const loadSoundThemes = useAppState((state) => state.loadSoundThemes);
   const soundThemes = useAppState((state) => state.soundThemes);
+
+  React.useEffect(() => {
+    if (settingsDialogVisible) {
+      void loadSoundThemes();
+    }
+  }, [settingsDialogVisible, loadSoundThemes]);
   const [keepInputFocus] = useGeneralSetting('keepInputFocus');
   const [triggerCenterClickOnKeyRelease] = useGeneralSetting(
     'triggerCenterClickOnKeyRelease'

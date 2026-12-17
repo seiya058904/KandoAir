@@ -20,11 +20,14 @@ import * as classes from './WindowControls.module.scss';
  * title bar overlay for this; KandoAir draws them in the page because the settings window
  * has no system title bar.
  */
-export default function WindowControls() {
-  const [maximized, setMaximized] = React.useState(false);
+export default function WindowControls({
+  initialMaximized = false,
+}: {
+  readonly initialMaximized?: boolean;
+}) {
+  const [maximized, setMaximized] = React.useState(initialMaximized);
 
   React.useEffect(() => {
-    window.settingsAPI.isWindowMaximized().then(setMaximized);
     return window.settingsAPI.onMaximizedChanged(setMaximized);
   }, []);
 

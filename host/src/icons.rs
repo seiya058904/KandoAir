@@ -10,8 +10,9 @@
 //!   allows as `file://` icons (pages on https cannot load `file://` URLs).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{WebResourceRequestedEventHandler, take_pwstr};
@@ -23,14 +24,31 @@ use crate::log;
 use crate::webview::SYS_HOST;
 
 struct Pending {
+    window_id: u64,
     args: ICoreWebView2WebResourceRequestedEventArgs,
     deferral: ICoreWebView2Deferral,
     environment: ICoreWebView2Environment,
 }
 
+static ACTIVE_WINDOWS: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+
 thread_local! {
     static PENDING: RefCell<HashMap<u64, Pending>> = RefCell::new(HashMap::new());
     static NEXT_ID: Cell<u64> = const { Cell::new(1) };
+}
+
+fn mark_window_active(window_id: u64) {
+    let mut guard = ACTIVE_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_insert_with(HashSet::new).insert(window_id);
+}
+
+/// Returns whether a web view with `window_id` is still alive and accepting icon replies.
+pub fn is_window_active(window_id: u64) -> bool {
+    ACTIVE_WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|set| set.contains(&window_id))
 }
 
 fn respond(
@@ -115,9 +133,11 @@ pub fn app_name_of(url: &str) -> Option<String> {
 pub fn register(
     webview: &ICoreWebView2,
     environment: ICoreWebView2Environment,
+    window_id: u64,
     cache_dir: PathBuf,
-    spawn: impl Fn(u64, String, PathBuf) + 'static,
+    spawn: impl Fn(u64, u64, String, PathBuf) + 'static,
 ) -> windows::core::Result<()> {
+    mark_window_active(window_id);
     let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         unsafe {
@@ -154,13 +174,14 @@ pub fn register(
                 p.borrow_mut().insert(
                     id,
                     Pending {
+                        window_id,
                         args: args.clone(),
                         deferral,
                         environment: environment.clone(),
                     },
                 )
             });
-            spawn(id, name, cache_dir.clone());
+            spawn(id, window_id, name, cache_dir.clone());
         }
         Ok(())
     }));
@@ -172,6 +193,32 @@ pub fn register(
         )?;
         let mut token = 0i64;
         webview.add_WebResourceRequested(&handler, &mut token)
+    }
+}
+
+/// Cancels and releases all deferred icon requests belonging to `window_id` so the
+/// associated WebView2 environment and deferrals drop immediately when the window closes.
+pub fn cancel_for_window(window_id: u64) {
+    if let Some(set) = ACTIVE_WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        set.remove(&window_id);
+    }
+    let cancelled: Vec<Pending> = PENDING.with(|p| {
+        let mut map = p.borrow_mut();
+        let ids: Vec<u64> = map
+            .iter()
+            .filter_map(|(&id, pending)| (pending.window_id == window_id).then_some(id))
+            .collect();
+        ids.into_iter().filter_map(|id| map.remove(&id)).collect()
+    });
+    for pending in cancelled {
+        respond(&pending.environment, &pending.args, None);
+        unsafe {
+            let _ = pending.deferral.Complete();
+        }
     }
 }
 

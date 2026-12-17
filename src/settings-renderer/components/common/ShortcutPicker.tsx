@@ -102,6 +102,7 @@ export default function ShortcutPicker(props: Props) {
     impl.normalizeInput(props.initialValue)
   );
   const [recording, setRecording] = React.useState(false);
+  const containerRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   // Update the value when the initialValue prop changes. This is necessary because the
@@ -147,7 +148,7 @@ export default function ShortcutPicker(props: Props) {
 
   return (
     <SettingsRow info={props.info} isGrowing={props.isGrowing} label={props.label}>
-      <div className={classes.shortcutPicker}>
+      <div ref={containerRef} className={classes.shortcutPicker}>
         <input
           ref={inputRef}
           className={cx({ recording, invalid: !isValid(shortcut) })}
@@ -161,10 +162,12 @@ export default function ShortcutPicker(props: Props) {
           type="text"
           value={impl.formatInput(shortcut)}
           onBlur={(event) => {
-            // If the user clicked the record button, the next focused element is the
-            // button. In this case, we ignore this event and handle stopping the
-            // recording in the button's onClick handler.
-            if (event.relatedTarget) {
+            // If the user clicked this picker's record button, ignore blur and let
+            // the button's onClick handler stop or start recording.
+            if (
+              event.relatedTarget &&
+              containerRef.current?.contains(event.relatedTarget as Node)
+            ) {
               return;
             }
 

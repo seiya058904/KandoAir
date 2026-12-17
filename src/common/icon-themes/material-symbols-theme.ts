@@ -42,7 +42,7 @@ export class MaterialSymbolsTheme implements IconTheme {
     containerDiv.appendChild(iconDiv);
 
     iconDiv.classList.add('material-symbols-rounded');
-    iconDiv.innerText = icon;
+    iconDiv.textContent = icon;
 
     return containerDiv;
   }

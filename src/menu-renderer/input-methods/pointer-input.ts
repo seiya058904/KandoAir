@@ -285,8 +285,8 @@ export class PointerInput extends InputMethod {
    * @param event The keyboard event.
    */
   public onKeyUpEvent(event: KeyboardEvent) {
-    // Key-up events only matter if turbo mode is enabled.
-    if (!this.enableTurboMode) {
+    // Key-up events only matter while the menu is active and turbo mode is enabled.
+    if (!this.active || !this.enableTurboMode) {
       return;
     }
 
