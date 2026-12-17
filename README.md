@@ -15,14 +15,14 @@ SPDX-License-Identifier: CC-BY-4.0
 
 A lightweight, Windows-only pie menu based on Kando 3.0.1. A native Rust Win32 host and the system WebView2 power the radial menu, themes, and settings editor.
 
-**[Download v0.1.1](https://github.com/seiya058904/KandoAir/releases/latest)** · [Source](https://github.com/seiya058904/KandoAir)
+**[Download v0.1.2](https://github.com/seiya058904/KandoAir/releases/latest)** · [Source](https://github.com/seiya058904/KandoAir)
 <!-- project:end -->
 
 <div align="center">
 
 <h2>🌀 The Pie Menu Without the Electron Tax</h2>
 
-<p><strong>A 1.36 MiB native Rust host. A suspended tray menu. An isolated settings editor.</strong></p>
+<p><strong>A 1.39 MiB native Rust host. A suspended tray menu. An isolated settings editor.</strong></p>
 
 <p>Keeps Kando's fluid marking mode, themes, sound effects, and visual menu editor,<br>
 stripped of Electron, background servers, achievements, and cross-platform bloat.</p>
@@ -31,7 +31,7 @@ stripped of Electron, background servers, achievements, and cross-platform bloat
   <a href="https://github.com/seiya058904/KandoAir/releases/latest"><img src="https://img.shields.io/github/v/release/seiya058904/KandoAir?style=flat-square&amp;label=release&amp;color=3B82F6&amp;labelColor=131E33" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-2563EB?style=flat-square&amp;labelColor=131E33" alt="Windows 10 and 11" />
   <img src="https://img.shields.io/badge/Rust-Win32%20%2B%20WebView2-0EA5E9?style=flat-square&amp;labelColor=131E33" alt="Rust Win32 and WebView2" />
-  <img src="https://img.shields.io/badge/package-~24.4%20MiB%20portable-10B981?style=flat-square&amp;labelColor=131E33" alt="24.4 MiB portable package" />
+  <img src="https://img.shields.io/badge/package-~24.1%20MiB%20portable-10B981?style=flat-square&amp;labelColor=131E33" alt="24.1 MiB portable package" />
   <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-64748B?style=flat-square&amp;labelColor=131E33" alt="MIT license" /></a>
 </p>
 
@@ -69,7 +69,7 @@ Upstream Kando ships **Electron (Node.js + Chromium)** to run across Windows, ma
 
 ### 📊 Measured Performance & Footprint
 
-The portable package is about **24.4 MiB unpacked**. The Windows benchmark reports private commit and private resident memory for the process tree, plus the interval from hotkey injection to the first menu pixels captured from the desktop. [Measurements and reproduction steps](docs/performance.md)
+The portable package is about **24.1 MiB unpacked**. The Windows benchmark reports private commit and private resident memory for the process tree, plus the interval from hotkey injection to the first menu pixels captured from the desktop. [Measurements and reproduction steps](docs/performance.md)
 
 ### ✂️ Leaner, Cleaner, Less Bloat
 
@@ -95,7 +95,7 @@ KandoAir deliberately strips away cross-platform layers and non-essential extras
   <tr>
     <td width="50%" valign="top">
       <h3>🦀 Native Rust Win32 Host</h3>
-      <p><sub>1.36 MiB EXECUTABLE · ZERO NODE.JS</sub></p>
+      <p><sub>1.39 MiB EXECUTABLE · ZERO NODE.JS</sub></p>
       <p>Tray icon, global hotkeys, window detection, icon extraction, and action execution all run in pure Rust on Win32 APIs — no Electron main process, no Node.js runtime.</p>
     </td>
     <td width="50%" valign="top">
@@ -153,10 +153,10 @@ KandoAir deliberately strips away cross-platform layers and non-essential extras
 
 **[Get the latest release →](https://github.com/seiya058904/KandoAir/releases/latest)**
 
-| Current release · v0.1.1 | Download |
+| Current release · v0.1.2 | Download |
 | :--- | :--- |
-| **Windows x64 portable archive** | [KandoAir-v0.1.1-win-x64.zip](https://github.com/seiya058904/KandoAir/releases/download/v0.1.1/KandoAir-v0.1.1-win-x64.zip) |
-| **File integrity** | [SHA256SUMS.txt](https://github.com/seiya058904/KandoAir/releases/download/v0.1.1/SHA256SUMS.txt) |
+| **Windows x64 portable archive** | [KandoAir-v0.1.2-win-x64.zip](https://github.com/seiya058904/KandoAir/releases/download/v0.1.2/KandoAir-v0.1.2-win-x64.zip) |
+| **File integrity** | [SHA256SUMS.txt](https://github.com/seiya058904/KandoAir/releases/download/v0.1.2/SHA256SUMS.txt) |
 
 ### Requirements
 
@@ -165,7 +165,7 @@ KandoAir deliberately strips away cross-platform layers and non-essential extras
 
 ### Quick Start
 
-1. Download and extract `KandoAir-v0.1.1-win-x64.zip` into any folder, then run `KandoAir.exe`.
+1. Download and extract `KandoAir-v0.1.2-win-x64.zip` into any folder, then run `KandoAir.exe`.
 2. Press <kbd>Ctrl</kbd>+<kbd>Space</kbd> (or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> if a CJK IME uses <kbd>Ctrl</kbd>+<kbd>Space</kbd>) to open the example pie menu.
 3. Right-click the tray icon to open **Settings**, pause shortcuts, or quit.
 
@@ -175,7 +175,7 @@ KandoAir deliberately strips away cross-platform layers and non-essential extras
 `KandoAir.exe` is **not code-signed**, so Windows SmartScreen may show a prompt on first launch. Download from the official release page and verify the archive against `SHA256SUMS.txt`:
 
 ```powershell
-Get-FileHash .\KandoAir-v0.1.1-win-x64.zip -Algorithm SHA256
+Get-FileHash .\KandoAir-v0.1.2-win-x64.zip -Algorithm SHA256
 ```
 
 </details>

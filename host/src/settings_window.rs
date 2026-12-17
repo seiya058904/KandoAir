@@ -192,15 +192,8 @@ fn work_area_of(rect: &RECT) -> RECT {
     }
 }
 
-/// Shrinks and moves restored bounds so that they fit the work area of their monitor.
-fn fit_bounds(bounds: Bounds) -> Bounds {
-    let rect = RECT {
-        left: bounds.x,
-        top: bounds.y,
-        right: bounds.x + bounds.width,
-        bottom: bounds.y + bounds.height,
-    };
-    let area = work_area_of(&rect);
+/// Shrinks and moves restored bounds so that they fit within `area`.
+fn fit_bounds_to_area(bounds: Bounds, area: RECT) -> Bounds {
     let width = bounds.width.min(area.right - area.left).max(200);
     let height = bounds.height.min(area.bottom - area.top).max(200);
     let x = bounds
@@ -212,6 +205,29 @@ fn fit_bounds(bounds: Bounds) -> Bounds {
     Bounds {
         x,
         y,
+        width,
+        height,
+    }
+}
+
+/// Shrinks and moves restored bounds so that they fit the work area of their monitor.
+fn fit_bounds(bounds: Bounds) -> Bounds {
+    let rect = RECT {
+        left: bounds.x,
+        top: bounds.y,
+        right: bounds.x + bounds.width,
+        bottom: bounds.y + bounds.height,
+    };
+    fit_bounds_to_area(bounds, work_area_of(&rect))
+}
+
+/// Computes the initial centered Settings window bounds scaled for the monitor DPI.
+fn default_bounds_for_area(area: RECT, scale: f64) -> Bounds {
+    let width = ((1350.0 * scale) as i32).min(area.right - area.left);
+    let height = ((900.0 * scale) as i32).min(area.bottom - area.top);
+    Bounds {
+        x: area.left + (area.right - area.left - width) / 2,
+        y: area.top + (area.bottom - area.top - height) / 2,
         width,
         height,
     }
@@ -230,14 +246,7 @@ impl SettingsWindow {
             _ => {
                 let area = pointer_work_area();
                 let scale = dpi_scale_at(&area);
-                let width = ((1350.0 * scale) as i32).min(area.right - area.left);
-                let height = ((900.0 * scale) as i32).min(area.bottom - area.top);
-                Bounds {
-                    x: area.left + (area.right - area.left - width) / 2,
-                    y: area.top + (area.bottom - area.top - height) / 2,
-                    width,
-                    height,
-                }
+                default_bounds_for_area(area, scale)
             }
         };
 
@@ -1178,9 +1187,22 @@ fn import_menu(app: &App) -> bool {
     }
 }
 
-fn min_track_size(hwnd: HWND) -> (i32, i32) {
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f64 / 96.0;
-    ((1000.0 * dpi) as i32, (700.0 * dpi) as i32)
+fn min_track_size_for_dpi(dpi: u32, work_area: Option<RECT>) -> (i32, i32) {
+    let scale = dpi.max(96) as f64 / 96.0;
+    let mut width = (1000.0 * scale) as i32;
+    let mut height = (700.0 * scale) as i32;
+    if let Some(area) = work_area {
+        width = width.min((area.right - area.left).max(1));
+        height = height.min((area.bottom - area.top).max(1));
+    }
+    (width, height)
+}
+
+fn clamp_maximized_rect(rect: &mut RECT, work_area: RECT) {
+    rect.left = rect.left.max(work_area.left);
+    rect.top = rect.top.max(work_area.top);
+    rect.right = rect.right.min(work_area.right);
+    rect.bottom = rect.bottom.min(work_area.bottom);
 }
 
 extern "system" fn settings_wndproc(
@@ -1204,10 +1226,7 @@ extern "system" fn settings_wndproc(
                         ..Default::default()
                     };
                     if unsafe { GetMonitorInfoW(monitor, &mut mi).as_bool() } {
-                        params.rgrc[0].left = params.rgrc[0].left.max(mi.rcWork.left);
-                        params.rgrc[0].top = params.rgrc[0].top.max(mi.rcWork.top);
-                        params.rgrc[0].right = params.rgrc[0].right.min(mi.rcWork.right);
-                        params.rgrc[0].bottom = params.rgrc[0].bottom.min(mi.rcWork.bottom);
+                        clamp_maximized_rect(&mut params.rgrc[0], mi.rcWork);
                     }
                 }
                 return LRESULT(0);
@@ -1216,15 +1235,17 @@ extern "system" fn settings_wndproc(
         }
         WM_GETMINMAXINFO => {
             let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-            let (width, height) = min_track_size(hwnd);
-            info.ptMinTrackSize.x = width;
-            info.ptMinTrackSize.y = height;
             let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
             let mut mi = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
-            if unsafe { GetMonitorInfoW(monitor, &mut mi).as_bool() } {
+            let has_monitor = unsafe { GetMonitorInfoW(monitor, &mut mi).as_bool() };
+            let dpi = unsafe { GetDpiForWindow(hwnd) };
+            let (width, height) = min_track_size_for_dpi(dpi, has_monitor.then_some(mi.rcWork));
+            info.ptMinTrackSize.x = width;
+            info.ptMinTrackSize.y = height;
+            if has_monitor {
                 info.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
                 info.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
                 info.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
@@ -1278,6 +1299,9 @@ extern "system" fn settings_wndproc(
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            if let Some(window) = this {
+                window.fit();
+            }
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -1330,5 +1354,62 @@ mod tests {
         assert_eq!(sanitize_filename("Dev: Build/Test?*"), "Dev_ Build_Test__");
         assert_eq!(sanitize_filename("trailing...  "), "trailing");
         assert_eq!(sanitize_filename("   "), "menu");
+    }
+
+    #[test]
+    fn default_bounds_scale_and_center_on_uhd_175_dpi() {
+        let uhd_work = RECT { left: 0, top: 0, right: 3840, bottom: 2076 };
+        let bounds = default_bounds_for_area(uhd_work, 1.75);
+        assert_eq!(bounds.width, 2362);
+        assert_eq!(bounds.height, 1575);
+        assert_eq!(bounds.x, 739);
+        assert_eq!(bounds.y, 250);
+
+        let right_uhd = RECT { left: 1920, top: 0, right: 5760, bottom: 2076 };
+        let offset_bounds = default_bounds_for_area(right_uhd, 1.75);
+        assert_eq!(offset_bounds.x, 1920 + 739);
+        assert_eq!(offset_bounds.y, 250);
+    }
+
+    #[test]
+    fn min_track_size_scales_at_175_dpi_and_clamps_to_smaller_work_areas() {
+        let uhd_work = RECT { left: 0, top: 0, right: 3840, bottom: 2076 };
+        assert_eq!(min_track_size_for_dpi(168, Some(uhd_work)), (1750, 1225));
+
+        let fhd_work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+        assert_eq!(min_track_size_for_dpi(168, Some(fhd_work)), (1750, 1032));
+        assert_eq!(min_track_size_for_dpi(0, None), (1000, 700));
+    }
+
+    #[test]
+    fn maximized_frame_clamps_dwm_overshoot_on_uhd_175_dpi() {
+        let uhd_work = RECT { left: 0, top: 0, right: 3840, bottom: 2076 };
+        let mut rect = RECT { left: -14, top: -14, right: 3854, bottom: 2090 };
+        clamp_maximized_rect(&mut rect, uhd_work);
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (0, 0, 3840, 2076)
+        );
+
+        let left_uhd = RECT { left: -3840, top: 0, right: 0, bottom: 2076 };
+        let mut left_rect = RECT { left: -3854, top: -14, right: 14, bottom: 2090 };
+        clamp_maximized_rect(&mut left_rect, left_uhd);
+        assert_eq!(
+            (left_rect.left, left_rect.top, left_rect.right, left_rect.bottom),
+            (-3840, 0, 0, 2076)
+        );
+    }
+
+    #[test]
+    fn restored_bounds_clamp_back_into_uhd_work_area() {
+        let uhd_work = RECT { left: 0, top: 0, right: 3840, bottom: 2076 };
+        let clamped = fit_bounds_to_area(
+            Bounds { x: 3200, y: 1800, width: 2362, height: 1575 },
+            uhd_work,
+        );
+        assert_eq!(clamped.x, 3840 - 2362);
+        assert_eq!(clamped.y, 2076 - 1575);
+        assert_eq!(clamped.width, 2362);
+        assert_eq!(clamped.height, 1575);
     }
 }

@@ -1847,20 +1847,18 @@ impl App {
     fn move_pointer(&self, distance: &Value) {
         let dx = distance.get("x").and_then(Value::as_f64).unwrap_or(0.0);
         let dy = distance.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-        let scale = self
+        let dpi_scale = self
             .state
             .borrow()
             .placement
             .map(|p| p.scale)
-            .unwrap_or(1.0)
-            * self.general.borrow().zoom_factor;
+            .unwrap_or(1.0);
+        let (phys_dx, phys_dy) =
+            scale_pointer_delta(dx, dy, dpi_scale, self.general.borrow().zoom_factor);
         let mut point = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut point);
-            let _ = SetCursorPos(
-                point.x + (dx * scale).round() as i32,
-                point.y + (dy * scale).round() as i32,
-            );
+            let _ = SetCursorPos(point.x + phys_dx, point.y + phys_dy);
         }
     }
 
@@ -2242,10 +2240,22 @@ extern "system" fn menu_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             app.request_close(true);
             LRESULT(0)
         }
-        // We position the window ourselves; ignore the suggested rectangle.
-        WM_DPICHANGED => LRESULT(0),
+        // We position the window ourselves; ignore the suggested rectangle, but keep the
+        // WebView2 controller synchronized with the new DPI.
+        WM_DPICHANGED => {
+            if let Some(menu) = app.menu().filter(|m| m.hwnd == hwnd) {
+                menu.fit();
+                menu.parent_moved();
+            }
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+fn scale_pointer_delta(dx: f64, dy: f64, dpi_scale: f64, zoom_factor: f64) -> (i32, i32) {
+    let scale = dpi_scale * zoom_factor;
+    ((dx * scale).round() as i32, (dy * scale).round() as i32)
 }
 
 #[cfg(test)]
@@ -2319,5 +2329,11 @@ mod tests {
         assert!(triggers.needs_window_info("Ctrl+2"));
         assert!(triggers.needs_window_info("Ctrl+3"));
         assert!(!triggers.needs_window_info("Ctrl+9"));
+    }
+
+    #[test]
+    fn pointer_warp_scales_css_deltas_to_physical_pixels_at_175_dpi() {
+        assert_eq!(scale_pointer_delta(-137.0, -145.0, 1.75, 1.0), (-240, -254));
+        assert_eq!(scale_pointer_delta(-137.0, -145.0, 1.75, 1.25), (-300, -317));
     }
 }

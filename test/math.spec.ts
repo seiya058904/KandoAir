@@ -19,6 +19,7 @@ import {
   getEquivalentAngleSmallerThan,
   getEquivalentAngleLargerThan,
   fixFixedAngles,
+  clampToMonitor,
 } from '../src/common/math';
 import { expect } from 'chai';
 
@@ -401,5 +402,30 @@ describe('getDistanceToLineSegment', () => {
     expect(
       getDistanceToLineSegment({ x: -3, y: 4 }, { x: 0, y: 0 }, { x: 10, y: 0 })
     ).to.equal(5);
+  });
+});
+
+describe('clampToMonitor', () => {
+  it('keeps menus inside fractional 4K 175% DPI CSS viewports without edge overflow', () => {
+    const monitorSize = { x: 3840 / 1.75, y: 2076 / 1.75 };
+    const radius = 160;
+
+    expect(
+      clampToMonitor({ x: 1920 / 1.75, y: 1038 / 1.75 }, radius, monitorSize)
+    ).to.deep.equal({ x: 1097, y: 593 });
+
+    expect(clampToMonitor({ x: 12.5, y: 8.2 }, radius, monitorSize)).to.deep.equal({
+      x: 160,
+      y: 160,
+    });
+
+    const bottomRight = clampToMonitor(
+      { x: 3800 / 1.75, y: 2050 / 1.75 },
+      radius,
+      monitorSize
+    );
+    expect(bottomRight).to.deep.equal({ x: 2034, y: 1026 });
+    expect(bottomRight.x + radius).to.be.at.most(monitorSize.x);
+    expect(bottomRight.y + radius).to.be.at.most(monitorSize.y);
   });
 });

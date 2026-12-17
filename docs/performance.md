@@ -5,6 +5,120 @@ SPDX-License-Identifier: CC-BY-4.0
 
 # Windows performance audit
 
+## v0.1.2 vs. v0.1.1
+
+The reference is the v0.1.1 production build (`1a300036`). The comparison build is the
+v0.1.2 portable package. Both ran back-to-back on the same machine, pinned WebView2
+runtime, and isolated per-run config/data directories.
+
+The test machine ran Windows 11 23H2 build `22631.4751` with a Ryzen 7 9700X (16 logical
+CPUs), a Radeon RX 7900 XT, and WebView2 `150.0.4078.65`. During capture, the interactive
+desktop exposed one `1920×1080` display at `320 Hz` and `100%` Windows scaling. High-DPI
+`3840×2160` @ `175%` scaling geometry, pointer warping, maximized frame clamping, and
+viewport layout were additionally verified through Rust/TypeScript unit tests and live
+WebView2 CDP `Emulation.setDeviceMetricsOverride` (`deviceScaleFactor: 1.75`) regression
+checks.
+
+### Desktop presentation (`benchmark-menu.ps1`)
+
+Parameters: `-Warm 25 -Suspended 5 -Cold 2 -Rapid 25` (58 hotkey openings per build
+including one primer). All values are milliseconds (P50 / P95 / Max).
+
+| First menu pixels | Trials per build | v0.1.1 (`1a300036`) | v0.1.2 | Delta |
+| --- | ---: | ---: | ---: | ---: |
+| Warm global hotkey | 25 | 19.181 / 22.504 / 22.633 | **17.594 / 19.307 / 19.425** | **-8.3% P50, -14.2% P95** |
+| Consecutive open and dismiss | 25 | 19.818 / 21.664 / 25.149 | **18.118 / 21.306 / 21.321** | **-8.6% P50, -15.2% Max** |
+| Global hotkey after suspend | 5 | 18.908 / 20.362 / 20.362 | 19.808 / 21.284 / 21.284 | +0.90 ms P50 (5 trials) |
+| Launch with fresh WebView2 data | 2 | 383.809 / 386.678 / 386.678 | **378.102 / 380.663 / 380.663** | -5.71 ms P50 |
+
+Both builds recorded `0` opaque startup surfaces, `0` dismiss assists, and `0` focus
+restore assists across all 58 openings.
+
+### Settled idle (`benchmark-tree.ps1`)
+
+Parameters: `-Seconds 60 -SettleSeconds 25 -Interval 3 -ContextSwitches` (7 processes).
+
+| Metric | v0.1.1 (`1a300036`) | v0.1.2 | Delta |
+| --- | ---: | ---: | ---: |
+| Time-weighted average private commit | 192.59 MiB | **189.68 MiB** | -2.91 MiB |
+| Peak sampled private commit | 194.22 MiB | **190.06 MiB** | -4.16 MiB |
+| Time-weighted average private resident memory | 16.43 MiB | **15.22 MiB** | **-7.4%** |
+| Final private resident memory | 14.07 MiB | **11.64 MiB** | **-17.3%** |
+| Job CPU time counter delta | 15.62 ms | **0 ms** | -15.62 ms |
+| Process CPU cycles observed | 343.8 M | **296.9 M** | **-13.6%** |
+| Context switches across paired thread samples | 4,883 | **4,831** | -1.1% |
+
+### Settings cycling (`benchmark-tree.ps1`)
+
+Parameters: `-SettingsCycles 6 -SettingsOpenSeconds 4 -SettingsClosedSeconds 6 -Seconds 80 -SettleSeconds 15 -Interval 2 -ContextSwitches`.
+
+| Metric | v0.1.1 (`1a300036`) | v0.1.2 | Delta |
+| --- | ---: | ---: | ---: |
+| Cold Settings Cycle 1 open (CLI → visible HWND) | 475.8 ms | **388.0 ms** | **-18.5%** |
+| CPU time for the full window | 640.62 ms | **343.75 ms** | **-46.3%** |
+| Context switches across paired thread samples | 18,296 | **13,827** | **-24.4%** |
+| `FOLDERID_AppsFolder` enumerations during 6 opens | 6 (~1,216 ms) | **0** (on-demand) | **-100%** |
+| Menu renderer `created → ready` (startup) | 88.3 ms | **58.1 ms** | **-34.2%** |
+
+### Two-stage hidden surface release (GPU / VRAM / RAM audit)
+
+To verify that retaining `ICoreWebView2Controller::IsVisible(true)` briefly after hide
+does not leak GPU memory, spin the GPU, or interfere with `TrySuspend`, a dedicated
+Windows GPU performance-counter audit measured 5 full suspend cycles and 12 consecutive
+rapid open/close cycles with the two-stage schedule (`1.0 s` `SetIsVisible(false)` →
+`5.0 s` `TrySuspend`):
+
+| Phase | v0.1.1 (`1a300036`) | v0.1.2 (1.0 s → 5.0 s) | Delta |
+| --- | ---: | ---: | ---: |
+| Initial idle before first open (Private / Dedicated VRAM) | 197.92 / 19.02 MB | **196.64 / 19.02 MB** | -1.28 / 0 MB |
+| Settled after 5 s suspend, 5-cycle avg (Private / Dedicated VRAM) | 240.97 / 64.85 MB | **231.18 / 57.10 MB** | **-9.79 MB RAM / -7.75 MB VRAM** |
+| After 12× rapid open/close + suspend (Private / Dedicated VRAM) | 257.42 / 69.52 MB | **243.87 / 53.77 MB** | **-13.55 MB RAM / -15.75 MB VRAM** |
+| 12× rapid phase CPU delta | 46.9 ms | **15.6 ms** | **-66.7%** |
+| Hidden GPU engine utilization (avg / max) | 0% / 0% | **0% / 0%** | No GPU spin |
+| `TrySuspend` acceptance across cycles | 5 / 5 | **5 / 5** | 0 denied, 0 failed |
+
+### Package footprint and live checks
+
+| Uncompressed file or package | v0.1.1 (`1a300036`) | v0.1.2 | Delta |
+| --- | ---: | ---: | ---: |
+| Menu entry JavaScript (`resources/web/menu/index.js`) | 195,603 B | **71,073 B** | **-63.7%** |
+| Settings entry JavaScript (`resources/web/settings/index.js`) | 1,076,954 B | **631,928 B** | **-41.3%** |
+| Portable directory (`dist/KandoAir`) | 24.43 MiB | **24.11 MiB** | -0.32 MiB |
+| Windows host executable (`KandoAir.exe`) | 1,421,824 B | 1,456,128 B | +34,304 B |
+
+Both `menu/index.html` and `settings/index.html` embed an inline `data:image/svg+xml`
+favicon, eliminating the previous `404` on `/favicon.ico`. Live CDP verification confirmed
+`0` console errors and `0` failed network requests across both windows.
+
+### Changes validated in v0.1.2
+
+- **Two-stage hidden menu surface retention & pre-warm**: `MenuWindow::hide()` hides the
+  HWND and clears DOM immediately, keeps the WebView2 compositor surface warm for `1.0 s`
+  for immediate consecutive re-opens, then clears `IsVisible` so Chromium evicts offscreen
+  VRAM tiles before `TrySuspend` runs at `5.0 s`. Hotkey openings also call `wake()`
+  before computing menu placement/IPC, and `prepare_bounds()` skips redundant `SetWindowPos`
+  calls when work area and DPI are unchanged while refreshing WebView2 on DPI-only changes.
+- **Zero-blocking startup and on-demand Settings subsystems**: Installed app enumeration
+  (`FOLDERID_AppsFolder` COM) is deferred until `AppPicker` or the System Icons theme opens.
+  Settings splits `IntroDialog`, `AboutDialog`, `GeneralSettingsDialog`, and
+  `MenuThemesDialog` into lazy chunks, replaces `react-markdown` and `lodash` with a
+  zero-dependency React markdown helper, defers `simple-icons.css` (190 KiB) until a
+  Simple Icon is actually rendered, and defers theme/sound/icon lists until needed.
+- **Hot-path renderer & IPC efficiency**: Menu startup strips the Zod schema validator
+  from the menu entry bundle (relying on Rust-validated IPC payloads), coalesces
+  `pointermove` hover work to one `requestAnimationFrame`, skips unnecessary DOM reflows
+  when animations are disabled, avoids redundant CSS transform writes, and batches
+  `CenterText` measurement cleanly on frame 0.
+- **Correctness & high-DPI hardening**: Fixed stray quick-select / `Enter` keyup triggers
+  when the trigger shortcut was pressed before opening, fixed maximized borderless Settings
+  window `WM_NCCALCSIZE` work-area clamping, guarded `WM_GETMINMAXINFO` minimum track size
+  against small high-DPI screens, synchronized WebView2 bounds on `WM_DPICHANGED`, and
+  restored `Popover` dynamic viewport re-clamping via `ResizeObserver`.
+
+---
+
+## Historical: v0.1.1 vs. `de3905df`
+
 The reference is a production build of `de3905df`. The comparison build is the v0.1.1
 portable package. Both use the pinned dependencies and the same system WebView2 runtime.
 Each workload starts with an isolated config and WebView2 data directory.
@@ -13,7 +127,7 @@ The test machine ran Windows 11 23H2 build 22631 with a Ryzen 7 9700X, 16 logica
 a Radeon RX 7900 XT, and WebView2 150.0.4078.65. The interactive desktop exposed one
 3840×2160 display at 160 Hz and 175% Windows scaling.
 
-## Reproduce
+### Reproduce
 
 Pass the path to a portable build with `resources/web` beside the executable. Use a
 new output directory per run. Exit any existing KandoAir instance before starting.
@@ -49,7 +163,7 @@ $exe = './dist/KandoAir/KandoAir.exe'
   only spans intervals with matching thread identities. Windows denied access to the
   WPR CPU profile (`0xc5585011`) in this session, so the audit has no kernel wake-up trace.
 
-## Desktop presentation results
+### Desktop presentation results (v0.1.1)
 
 All values are milliseconds. Each cell lists P50 / P95 / P99.
 
@@ -74,7 +188,7 @@ focus acquisition, Escape dismissal, and focus restoration. The logs confirmed
 | Consecutive open and dismiss | 6.151 / 7.266 / 8.637 | 6.147 / 6.889 / 7.531 |
 | After suspend | 6.143 / 7.150 / 9.033 | 6.154 / 6.951 / 9.723 |
 
-## Settled idle
+### Settled idle (v0.1.1)
 
 Each build ran for 60 seconds after a 25-second settle. All seven processes remained
 present, and the profiler acquired all seven accounting handles.
@@ -93,7 +207,7 @@ Private commit stayed within 1 MiB. The candidate's resident average and CPU cyc
 count rose, while paired thread switches fell. The reported CPU time counter recorded
 no increment in this window. Cycle counts and context switches still recorded activity.
 
-## Settings cycling and recovery
+### Settings cycling and recovery (v0.1.1)
 
 Each build ran 20 Settings opens and closes and an idle tail in one 300-second
 sampling window. The Settings latency is the CLI request to a visible Settings HWND.
@@ -125,7 +239,7 @@ An independent process fixture started four children. The sampler observed one c
 and retained its exit CPU time. Windows Job Object accounting captured all four,
 reporting 234.38 ms against the 109.38 ms accounted for by observable identities.
 
-## Package and runtime checks
+### Package and runtime checks (v0.1.1)
 
 | Uncompressed file or package | Reference | v0.1.1 |
 | --- | ---: | ---: |
@@ -141,7 +255,7 @@ shared Simple Icons font, and loaded the chooser data on opening the picker.
 Its console had no uncaught script errors. The virtual host still returns a
 404 for Chromium's implicit favicon request.
 
-## Changes validated by this audit
+### Changes validated in v0.1.1
 
 - The hidden menu suspends independently of Settings. Suspend state follows WebView2's
   completion callback and handles a wake arriving during suspension. The host no longer

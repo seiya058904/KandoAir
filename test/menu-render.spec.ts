@@ -230,4 +230,62 @@ describe('Menu rendering', () => {
       globalThis.document = previousDocument;
     }
   });
+
+  it('clamps near-edge openings and emits accurate move-pointer deltas on a 4K 175% DPI viewport', () => {
+    const previousDocument = globalThis.document;
+    globalThis.document = {
+      addEventListener() {},
+      createElement: element,
+    } as unknown as Document;
+
+    try {
+      const settings = GENERAL_SETTINGS_SCHEMA_V1.parse({
+        enableMenuAnimations: false,
+        warpMouse: true,
+      });
+      const menu = new Menu(element(), theme, centerText, settings);
+      const root = {
+        type: 'root',
+        name: 'Root',
+        children: [{ type: 'button', name: 'Action' }],
+      } as RenderedRootMenuItem;
+      const pointerMoves: Array<{ x: number; y: number }> = [];
+      menu.on('move-pointer', (delta) => pointerMoves.push(delta));
+
+      const uhd175Viewport = { x: 3840 / 1.75, y: 2076 / 1.75 };
+      menu.show(root, {
+        ...options,
+        windowSize: uhd175Viewport,
+        mousePosition: { x: 3800 / 1.75, y: 2050 / 1.75 },
+      });
+      expect(pointerMoves).to.deep.equal([{ x: -137, y: -145 }]);
+      menu.clear();
+
+      // Center opening on 4K 175% should require no clamping warp.
+      pointerMoves.length = 0;
+      menu.show(root, {
+        ...options,
+        windowSize: uhd175Viewport,
+        mousePosition: { x: 1920 / 1.75, y: 1038 / 1.75 },
+      });
+      expect(pointerMoves).to.deep.equal([]);
+      menu.clear();
+
+      // Fixed-position center opening warps the pointer directly to the viewport center.
+      pointerMoves.length = 0;
+      menu.show(root, {
+        ...options,
+        windowSize: uhd175Viewport,
+        mousePosition: { x: 320, y: 320 },
+        useFixedPosition: true,
+        fixedMenuPosition: { x: 0.5, y: 0.5 },
+      });
+      expect(pointerMoves).to.have.lengthOf(1);
+      expect(pointerMoves[0].x).to.be.closeTo(uhd175Viewport.x * 0.5 - 320, 1e-6);
+      expect(pointerMoves[0].y).to.be.closeTo(uhd175Viewport.y * 0.5 - 320, 1e-6);
+      menu.clear();
+    } finally {
+      globalThis.document = previousDocument;
+    }
+  });
 });

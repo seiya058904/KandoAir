@@ -212,21 +212,31 @@ impl MenuWindow {
         }
     }
 
+    fn geometry_matches(last: Option<(RECT, u64)>, work_area: RECT, scale: f64) -> bool {
+        let scale_bits = scale.to_bits();
+        last.is_some_and(|(prev, prev_scale)| {
+            prev.left == work_area.left
+                && prev.top == work_area.top
+                && prev.right == work_area.right
+                && prev.bottom == work_area.bottom
+                && prev_scale == scale_bits
+        })
+    }
+
     /// Ensures the hidden or visible window covers `placement`'s work area and DPI before
     /// the renderer lays out the menu.
     pub fn prepare_bounds(&self, placement: &Placement) {
         let wa = placement.work_area;
-        let scale_bits = placement.scale.to_bits();
-        let same = self.last_geometry.get().is_some_and(|(prev, prev_scale)| {
+        let last = self.last_geometry.get();
+        if Self::geometry_matches(last, wa, placement.scale) {
+            return;
+        }
+        let same_rect = last.is_some_and(|(prev, _)| {
             prev.left == wa.left
                 && prev.top == wa.top
                 && prev.right == wa.right
                 && prev.bottom == wa.bottom
-                && prev_scale == scale_bits
         });
-        if same {
-            return;
-        }
         let positioned = unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -239,7 +249,13 @@ impl MenuWindow {
             )
         };
         if positioned.is_ok() {
-            self.last_geometry.set(Some((wa, scale_bits)));
+            self.last_geometry.set(Some((wa, placement.scale.to_bits())));
+            // If only the monitor DPI scale changed while the physical work area stayed
+            // identical (e.g. auto-hidden taskbar), SetWindowPos will not emit WM_SIZE/WM_MOVE.
+            if same_rect {
+                self.fit();
+                self.parent_moved();
+            }
         }
     }
 
@@ -412,7 +428,7 @@ impl MenuWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::Suspension;
+    use super::*;
 
     #[test]
     fn a_wake_during_suspend_is_reissued_if_webview_accepts_suspend() {
@@ -429,5 +445,60 @@ mod tests {
         assert!(!state.complete(false));
         assert_eq!(state, Suspension::Awake);
         assert!(!state.request_wake());
+    }
+
+    #[test]
+    fn uhd_175_dpi_placement_converts_work_area_and_pointer_to_css_pixels() {
+        // 3840x2160 monitor at 175% DPI (168 DPI) with 84px Windows 11 taskbar.
+        let placement = Placement {
+            work_area: RECT { left: 0, top: 0, right: 3840, bottom: 2076 },
+            pointer: POINT { x: 1920, y: 1038 },
+            scale: 168.0 / 96.0,
+        };
+
+        let (w1, h1) = placement.css_size(1.0);
+        assert!((w1 - (3840.0 / 1.75)).abs() < 1e-6);
+        assert!((h1 - (2076.0 / 1.75)).abs() < 1e-6);
+
+        let (px1, py1) = placement.css_pointer(1.0);
+        assert!((px1 - (1920.0 / 1.75)).abs() < 1e-6);
+        assert!((py1 - (1038.0 / 1.75)).abs() < 1e-6);
+
+        let (w_zoom, h_zoom) = placement.css_size(1.25);
+        assert!((w_zoom - (3840.0 / 2.1875)).abs() < 1e-6);
+        assert!((h_zoom - (2076.0 / 2.1875)).abs() < 1e-6);
+
+        let (px_zoom, py_zoom) = placement.css_pointer(1.25);
+        assert!((px_zoom - (1920.0 / 2.1875)).abs() < 1e-6);
+        assert!((py_zoom - (1038.0 / 2.1875)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn secondary_high_dpi_monitor_with_negative_origin_offsets_css_pointer() {
+        let placement = Placement {
+            work_area: RECT { left: -3840, top: 0, right: 0, bottom: 2076 },
+            pointer: POINT { x: -1920, y: 1038 },
+            scale: 1.75,
+        };
+        let (w, h) = placement.css_size(1.0);
+        let (px, py) = placement.css_pointer(1.0);
+        assert!((w - (3840.0 / 1.75)).abs() < 1e-6);
+        assert!((h - (2076.0 / 1.75)).abs() < 1e-6);
+        assert!((px - (1920.0 / 1.75)).abs() < 1e-6);
+        assert!((py - (1038.0 / 1.75)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn geometry_cache_invalidates_on_dpi_or_work_area_change() {
+        let uhd = RECT { left: 0, top: 0, right: 3840, bottom: 2076 };
+        let cached = Some((uhd, 1.75f64.to_bits()));
+        assert!(MenuWindow::geometry_matches(cached, uhd, 1.75));
+        assert!(!MenuWindow::geometry_matches(cached, uhd, 1.5));
+        assert!(!MenuWindow::geometry_matches(
+            cached,
+            RECT { left: 0, top: 0, right: 3840, bottom: 2160 },
+            1.75
+        ));
+        assert!(!MenuWindow::geometry_matches(None, uhd, 1.75));
     }
 }
