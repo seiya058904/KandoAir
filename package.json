@@ -70,7 +70,7 @@
     "react-transition-group": "^4.4.5",
     "react-virtualized-auto-sizer": "^1.0.25",
     "react-window": "^1.8.11",
-    "sass": "^1.103.1",
+    "sass": "^2.3.0",
     "sass-loader": "^17.2.0",
     "simple-icons-font": "^16.28.0",
     "style-loader": "^4.0.0",
