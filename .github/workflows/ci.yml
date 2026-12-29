@@ -69,6 +69,9 @@ jobs:
       - name: Run Mocha tests
         run: npm test
 
+      - name: Build web assets
+        run: npm run build:web
+
       - name: Run Rust host tests
         run: cargo test --manifest-path host/Cargo.toml
 

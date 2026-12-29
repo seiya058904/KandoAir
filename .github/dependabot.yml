@@ -11,6 +11,8 @@ updates:
     versioning-strategy: increase
     groups:
       minor-updates:
+        exclude-patterns:
+          - 'eslint-config-xo-react'
         update-types:
           - 'minor'
           - 'patch'

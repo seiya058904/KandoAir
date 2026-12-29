@@ -9,14 +9,14 @@
 // SPDX-FileCopyrightText: KandoAir contributors
 // SPDX-License-Identifier: MIT
 
-import { DefinePlugin } from 'webpack';
+import webpack from 'webpack';
 import CopyPlugin from 'copy-webpack-plugin';
 import JSON5 from 'json5';
 import fs from 'fs';
 import path from 'path';
 
 // Get a list of all available locales.
-const localesDir = path.resolve(__dirname, '../../locales');
+const localesDir = path.resolve(import.meta.dirname, '../../locales');
 const cLocales = fs
   .readdirSync(localesDir, { withFileTypes: true })
   .filter((dirent) => dirent.isDirectory())
@@ -25,7 +25,7 @@ const cLocales = fs
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const plugins: any[] = [
   // KandoAir only runs on Windows.
-  new DefinePlugin({
+  new webpack.DefinePlugin({
     cIsMac: false,
     cIsWindows: true,
     cIsLinux: false,

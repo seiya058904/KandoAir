@@ -207,7 +207,7 @@ Get-FileHash .\KandoAir-v0.1.2-win-x64.zip -Algorithm SHA256
 
 ### Requirements
 
-- Node.js 22+
+- Node.js 22.18.0+
 - Rust (MSVC toolchain)
 - Visual Studio Build Tools with the Windows SDK
 

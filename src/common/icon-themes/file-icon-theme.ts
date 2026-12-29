@@ -123,8 +123,8 @@ export class FileIconTheme implements IconTheme {
    * the following:
    *
    * 1. It adds a unique suffix to all IDs in the SVG content.
-   * 2. It assigns a unique ID to the <svg> element and uses this ID to scope all CSS styles
-   *    in the SVG.
+   * 2. It assigns a unique ID to the <svg> element and uses this ID to scope all CSS
+   *    styles in the SVG.
    * 3. It normalizes the viewBox of the SVG content to ensure it scales correctly when
    *    injected into the DOM.
    *

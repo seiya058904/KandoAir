@@ -12,9 +12,9 @@ import path from 'path';
 import HtmlWebpackPlugin from 'html-webpack-plugin';
 import type { Configuration } from 'webpack';
 
-import { rendererConfig } from './webpack.renderer.config';
+import { rendererConfig } from './webpack.renderer.config.ts';
 
-const root = path.resolve(__dirname, '../..');
+const root = path.resolve(import.meta.dirname, '../..');
 
 /**
  * Builds the two pages hosted by the native KandoAir host into dist/web:

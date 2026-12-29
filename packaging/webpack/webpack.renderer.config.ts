@@ -3,8 +3,8 @@
 
 import type { Configuration } from 'webpack';
 
-import { rules } from './webpack.rules';
-import { plugins } from './webpack.plugins';
+import { rules } from './webpack.rules.ts';
+import { plugins } from './webpack.plugins.ts';
 
 // The settings renderer uses CSS modules, so we have to enable them here.
 rules.push({
