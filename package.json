@@ -75,7 +75,7 @@
     "simple-icons-font": "^16.28.0",
     "style-loader": "^4.0.0",
     "swiper": "^14.1.0",
-    "ts-loader": "^9.6.2",
+    "ts-loader": "^10.0.0",
     "ts-mocha": "^11.1.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3",
